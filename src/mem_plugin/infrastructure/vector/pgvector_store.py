@@ -128,7 +128,9 @@ class VectorRepository:
             level=node.level if same_level else 0,
             domain=node.domain if same_level or node.scope == Scope.DOMAIN_SHARED else None,
         )
-        matches = self.search(tuple(json.loads(raw)), limit + 1, filters)
+        matches = self.search(
+            tuple(json.loads(raw)), limit + 1, filters, include_dirty_summaries=True
+        )
         return [
             match
             for match in matches
@@ -136,12 +138,19 @@ class VectorRepository:
         ][:limit]
 
     def search(
-        self, vector: tuple[float, ...], limit: int = 20, filters: SearchFilters | None = None
+        self,
+        vector: tuple[float, ...],
+        limit: int = 20,
+        filters: SearchFilters | None = None,
+        *,
+        include_dirty_summaries: bool = False,
     ) -> list[VectorMatch]:
         values = self._vector(vector)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             raise InvalidMemoryInput("candidate limit must be 1..200")
-        predicate, filter_values = filter_sql(filters or SearchFilters())
+        predicate, filter_values = filter_sql(
+            filters or SearchFilters(), include_dirty_summaries=include_dirty_summaries
+        )
         statement = text(f"""SELECT n.*, e.embedding <=> CAST(:embedding AS vector) AS distance
             FROM (SELECT * FROM memory_nodes WHERE {VISIBLE} AND {predicate}) AS n
             JOIN memory_embeddings e ON e.node_id=n.id

@@ -33,6 +33,8 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
     ) -> SearchResult:
         """Hybrid semantic/keyword retrieval; missing embedding falls back with a reason.
 
+        Benchmark trajectories return at most five results. Use limit=5 and include the
+        current stage, strategy version and evidence sought in research queries.
         Use keyword to avoid query embedding, literal for exact substrings. Time filters
         require timezone offsets; attributes/domain_payload match structured JSON values.
         """
@@ -41,7 +43,7 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
             result = memory.recall(
                 access,
                 query,
-                limit,
+                identity.search_limit(limit),
                 SearchFilters(
                     scope=scope,
                     domain=domain,

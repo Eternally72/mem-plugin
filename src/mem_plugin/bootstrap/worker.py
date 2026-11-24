@@ -21,6 +21,7 @@ logger = logging.getLogger("mem_plugin.bootstrap.worker")
 def main(argv: Sequence[str] | None = None, *, environ=None) -> None:
     parser = argparse.ArgumentParser(description="Process PostgreSQL memory tasks")
     parser.add_argument("--once", action="store_true", help="Claim at most one available task")
+    parser.add_argument("--task-group", choices=("all", "embedding", "maintenance"), default="all")
     args = parser.parse_args(argv)
     configure_logging()
     stop = Event()
@@ -30,9 +31,10 @@ def main(argv: Sequence[str] | None = None, *, environ=None) -> None:
             load_database_settings(environ=environ),
             load_worker_settings(environ=environ),
         )
-        with create_worker(database.url, environ=environ) as worker:
+        with create_worker(database.url, environ=environ, task_group=args.task_group) as worker:
             logger.info(
-                "memory_worker_started poll_seconds=%s",
+                "memory_worker_started task_group=%s poll_seconds=%s",
+                args.task_group,
                 settings.poll_seconds,
             )
             for signum in (signal.SIGINT, signal.SIGTERM):

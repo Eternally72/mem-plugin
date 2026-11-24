@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from mem_plugin.bootstrap.api import main
+from mem_plugin.bootstrap.worker import main as worker_main
 
 
 @pytest.mark.parametrize(
@@ -58,3 +59,55 @@ def test_missing_dependencies_have_actionable_error():
     )
     assert result.returncode == 1
     assert "uv sync --extra mcp --extra postgres" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "group,expected",
+    [
+        (
+            None,
+            {
+                "embedding.requested",
+                "graph.requested",
+                "consolidation.requested",
+                "consolidation.refresh",
+                "lifecycle.maintain",
+            },
+        ),
+        ("embedding", {"embedding.requested"}),
+        (
+            "maintenance",
+            {
+                "graph.requested",
+                "consolidation.requested",
+                "consolidation.refresh",
+                "lifecycle.maintain",
+            },
+        ),
+    ],
+)
+def test_worker_claims_only_its_task_group(monkeypatch, group, expected):
+    env = {
+        "DATABASE_URL": "postgresql://unit@localhost/test",
+        "EMBEDDING_API_KEY": "test-embedding",
+        "DEEPSEEK_LLM_API_KEY": "test-chat",
+    }
+    database = Mock()
+    queue = Mock()
+    queue.claim.return_value = None
+    monkeypatch.setattr(
+        "mem_plugin.infrastructure.persistence.postgres.database.Database",
+        Mock(return_value=database),
+    )
+    monkeypatch.setattr(
+        "mem_plugin.infrastructure.jobs.postgres_outbox.PostgresTaskQueue", Mock(return_value=queue)
+    )
+
+    args = ["--once"]
+    if group is not None:
+        args.extend(["--task-group", group])
+    worker_main(args, environ=env)
+
+    queue.claim.assert_called_once()
+    assert set(queue.claim.call_args.args[2]) == expected
+    database.close.assert_called_once()

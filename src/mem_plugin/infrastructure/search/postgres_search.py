@@ -6,12 +6,20 @@ from sqlalchemy.dialects.postgresql import JSONB
 from mem_plugin.engine.models import SearchFilters
 
 
-def filter_sql(filters: SearchFilters) -> tuple[str, dict[str, object]]:
-    conditions = [
-        "lifecycle_status='active'",
-        "(valid_from IS NULL OR valid_from<=:as_of)",
-        "(valid_until IS NULL OR valid_until>:as_of)",
-    ]
+def filter_sql(
+    filters: SearchFilters | None, *, include_dirty_summaries: bool = False
+) -> tuple[str, dict[str, object]]:
+    conditions = ["lifecycle_status='active'"]
+    if not include_dirty_summaries:
+        conditions.append("(level=0 OR NOT is_dirty)")
+    if filters is None:
+        return " AND ".join(conditions), {}
+    conditions.extend(
+        (
+            "(valid_from IS NULL OR valid_from<=:as_of)",
+            "(valid_until IS NULL OR valid_until>:as_of)",
+        )
+    )
     values: dict[str, object] = {"as_of": filters.as_of}
     for key in ("scope", "domain", "level", "memory_type"):
         value = getattr(filters, key)

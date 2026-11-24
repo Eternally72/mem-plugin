@@ -17,6 +17,9 @@ class ToolIdentity:
             raise MemoryAccessDenied("namespace is not authorized")
         return replace(self.principal, namespace=namespace)
 
+    def search_limit(self, limit: int) -> int:
+        return limit
+
 
 class ScopedToolIdentity(ToolIdentity):
     """Use the identity verified on the current HTTP request for each tool call."""
@@ -34,3 +37,12 @@ class ScopedToolIdentity(ToolIdentity):
         if namespace not in (None, label, bound):
             raise MemoryAccessDenied("namespace is not authorized")
         return AccessContext(bound, bound, bound)
+
+    def search_limit(self, limit: int) -> int:
+        from fastmcp.server.dependencies import get_access_token
+
+        token = get_access_token()
+        label = token.claims.get("memory_label") if token is not None else None
+        if isinstance(label, str) and label.startswith("trajectory:"):
+            return min(limit, 5)
+        return limit
