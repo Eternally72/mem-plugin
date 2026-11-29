@@ -1,4 +1,4 @@
-"""Local process supervision; business rules remain in the existing three processes."""
+"""Local process supervision for the API, workers, and scheduler."""
 
 import argparse
 import asyncio
@@ -193,17 +193,22 @@ def supervise(commands, *, env, directory, url, token, startup_timeout=45, stop=
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Start local MCP, Worker and Scheduler together")
+    parser = argparse.ArgumentParser(description="Start local MCP, workers and scheduler together")
     parser.parse_args(argv)
     try:
         env = load_environment()
         settings = load_settings(environ=env)
         check_database(env)  # Read only. Migrations remain a separate operator command.
+        commands = {
+            role: [sys.executable, "-m", "mem_plugin.bootstrap." + role]
+            for role in ("api", "worker", "scheduler")
+        }
+        if settings.embedding.enabled and settings.embedding.api_key:
+            worker_command = commands["worker"]
+            commands["worker"] = [*worker_command, "--task-group", "maintenance"]
+            commands["embedding-worker"] = [*worker_command, "--task-group", "embedding"]
         supervise(
-            {
-                role: [sys.executable, "-m", "mem_plugin.bootstrap." + role]
-                for role in ("api", "worker", "scheduler")
-            },
+            commands,
             env=env,
             directory=Path("data/runtime").absolute(),
             url=settings.mcp_url,

@@ -31,11 +31,12 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
     ) -> MemoryResponse:
         """Save one independently usable fact, event or decision with its necessary context.
 
-        Separate independent findings into separate calls, even within the same topic.
-        Keep a decision and its rationale together; metrics from one evaluation can be
-        one event. This tool preserves the submitted content without automatic splitting.
-        Include provenance and observed final results when available, never guessed results.
-        Returns after durable commit; embedding may be pending.
+        Use one to three sentences per research note, usually at most 300 characters.
+        Rewrite drafts over 400 characters before calling. Record formal results, research
+        findings and decisions in separate calls. Keep each decision with its key reason,
+        and group related metrics from one evaluation. Use source_ref for the evidence
+        location and keep trade details and parameter sweeps in the research log.
+        Record final results once observed. Embedding may be pending after the commit.
         """
         try:
             node = memory.record(

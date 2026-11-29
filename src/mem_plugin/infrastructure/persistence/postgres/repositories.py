@@ -144,7 +144,7 @@ class NodeRepository:
     def search(
         self, query: str, limit: int, filters: SearchFilters | None = None
     ) -> list[MemoryNode]:
-        predicate, values = filter_sql(filters) if filters else ("lifecycle_status='active'", {})
+        predicate, values = filter_sql(filters)
         rows = self.connection.execute(
             bind_filters(
                 text(f"""SELECT * FROM memory_nodes

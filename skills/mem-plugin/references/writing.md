@@ -4,9 +4,19 @@
 
 ## 原子记忆的粒度
 
-一次 memory.record 保存一条 Note，服务端保留提交正文，不自动拆分。以能否独立检索、验证或纠正为标准：同一主题的独立研究发现、运行结果和复现限制分别调用 record，各带必要的主体、样本范围和来源。不要把整份阶段复盘塞进一条 Note，也不按句号机械拆分。
+一次 `memory.record` 保存一个可独立检索、验证或纠正的结论。正文用 1～3 句话，通常不超过 300 字符。调用前检查草稿，超过 400 字符时先删去背景、逐笔交易、参数扫描明细和重复结论。若仍包含多个独立结论，每个结论单独写入。服务端原样保留提交正文。
 
-一个完整决策及其理由可以保留为一条；同一次评测的收益、回撤、Sharpe 等指标可以放在同一个结果事件中，数值可保存到 attributes 或 domain_payload。不同 Note 沿用真实的任务、轮次、阶段和报告来源，不为拆分而编造关联信息或重复复制全部参数。
+同一次正式评测的相关指标合为一条结果事件，证据范围和观察口径要清楚。维护决策只保留改动和决定它的关键依据。已验证的研究发现可以单独检索时，另存一条并标明是研究回测。把可筛选的数值放入 `attributes` 或 `domain_payload`，把阶段、版本和报告位置放入 `source_ref`。详细记录留在 `RESEARCH.md` 或 `CHANGELOG.md`。
+
+### 同一阶段怎么拆
+
+下面的数值只用于演示格式。把原本会合写的正式结果、参数试验和维护决策拆成以下三条。实际写入时，只保存本轮有证据的新结论。
+
+| 记忆类型 | `content` 示例 | `source_ref` 示例 |
+| --- | --- | --- |
+| 正式结果 `event` | 策略 v2 的正式第 2 段结束，累计收益 −5.30%，累计成交 4 笔。 | `{"segment":2,"strategy_version":"v2","file":"reports/segment_2/metrics.json"}` |
+| 研究发现 `event` | 在第 2 段可见样本的本地复放中，指数退出缓冲 0.5% 减少了均线反复穿越触发的退出。 | `{"segment":2,"file":"RESEARCH.md","evidence":"local_backtest"}` |
+| 维护决策 `decision` | v3 增加 0.5% 的指数退出缓冲，入场条件沿用 v2。依据是第 2 段样本的退出复放。 | `{"segment":2,"strategy_version":"v3","file":"CHANGELOG.md"}` |
 
 ## 已授权的研究与工作任务
 
@@ -22,7 +32,7 @@ memory.record(content, idempotency_key=...) 返回已提交记忆。默认 Agent
 
 为一次逻辑写入使用稳定幂等键。超时重试复用原键和相同输入；不同事实使用新键。同一键更换内容会冲突，不能盲目重复创建记忆。
 
-需要时提供 attributes、domain_payload、source_ref 和已知的 occurred_at/valid_from/valid_until；时间带时区，不猜测缺失时间。沿用已有结构化字段含义和数值表示，金额或 ID 不用模糊文本代替。正文默认上限 16000 字符，过长内容提炼为可独立理解的事实，不默认保存整份文档或密钥。
+需要时提供 attributes、domain_payload、source_ref 和已知的 occurred_at/valid_from/valid_until。时间带时区，缺失时间可省略。沿用已有结构化字段含义和数值表示，精确记录金额和 ID。
 
 纠正前按 ID 核对目标，调用 memory.feedback(memory_id, action=correct, content=新事实, idempotency_key=...)。结果保留旧 memory，并在 replacement 中返回新事实与新 ID。以后使用 replacement ID；旧事实和受影响派生结果变为 stale，不覆盖原文。同一纠正请求重试沿用幂等键。
 

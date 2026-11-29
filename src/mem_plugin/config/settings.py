@@ -71,6 +71,7 @@ class EmbeddingSettings:
     provider: str = "bailian"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     api_key: str = field(default="", repr=False)
+    enabled: bool = True
 
     def __post_init__(self):
         if self.provider != "bailian":
@@ -86,6 +87,9 @@ def load_embedding_settings(
     *, environ: Mapping[str, str] | None = None, env_file: Path | None = None
 ) -> EmbeddingSettings:
     env = _environment(environ, env_file)
+    enabled = env.get("EMBEDDING_ENABLED", "true").lower()
+    if enabled not in {"true", "false"}:
+        raise ConfigurationError("EMBEDDING_ENABLED must be true or false")
     try:
         dimension = int(env.get("EMBEDDING_DIMENSION", "1024"))
     except ValueError as exc:
@@ -96,6 +100,7 @@ def load_embedding_settings(
         env.get("EMBEDDING_PROVIDER", "bailian"),
         env.get("EMBEDDING_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         env.get("EMBEDDING_API_KEY", ""),
+        enabled=enabled == "true",
     )
 
 
