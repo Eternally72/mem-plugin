@@ -14,10 +14,15 @@ from mem_plugin.observability.models import TraceContext
 
 
 class OutboxRepository:
-    def __init__(self, connection: Connection, access: AccessContext):
+    def __init__(
+        self, connection: Connection, access: AccessContext, *, embedding_enabled: bool = True
+    ):
         self.connection, self.access = connection, access
+        self.embedding_enabled = embedding_enabled
 
     def append(self, task: MemoryTask) -> None:
+        if not self.embedding_enabled and task.event_type == "embedding.requested":
+            return
         trace = current_trace.get()
         if task.event_type == "consolidation.refresh":
             self.connection.execute(

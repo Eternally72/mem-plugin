@@ -12,12 +12,18 @@ from mem_plugin.config import logging as log_config
 from mem_plugin.config.settings import ConfigurationError
 
 
-@pytest.mark.parametrize("embedding_key", ["", "test-embedding"])
-def test_local_launcher_splits_embedding_worker_when_configured(monkeypatch, embedding_key):
+@pytest.mark.parametrize(
+    "embedding_key,embedding_enabled",
+    [("", True), ("test-embedding", True), ("test-embedding", False)],
+)
+def test_local_launcher_splits_embedding_worker_when_configured(
+    monkeypatch, embedding_key, embedding_enabled
+):
     env = {
         "DATABASE_URL": "postgresql://unit@localhost/test",
         "MEM_PLUGIN_MCP_TOKEN": "unit-token-" * 4,
         "EMBEDDING_API_KEY": embedding_key,
+        "EMBEDDING_ENABLED": str(embedding_enabled).lower(),
     }
     supervise = Mock()
     monkeypatch.setattr(runtime, "load_environment", lambda: env)
@@ -29,7 +35,7 @@ def test_local_launcher_splits_embedding_worker_when_configured(monkeypatch, emb
     commands = supervise.call_args.args[0]
     worker = [runtime.sys.executable, "-m", "mem_plugin.bootstrap.worker"]
     assert {"api", "worker", "scheduler"} <= commands.keys()
-    if embedding_key:
+    if embedding_enabled and embedding_key:
         assert commands["worker"] == [*worker, "--task-group", "maintenance"]
         assert commands["embedding-worker"] == [*worker, "--task-group", "embedding"]
     else:

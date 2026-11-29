@@ -111,3 +111,37 @@ def test_worker_claims_only_its_task_group(monkeypatch, group, expected):
     queue.claim.assert_called_once()
     assert set(queue.claim.call_args.args[2]) == expected
     database.close.assert_called_once()
+
+
+def test_disabled_embeddings_skip_writes_to_the_embedding_queue():
+    from mem_plugin.infrastructure.jobs.postgres_outbox import OutboxRepository
+
+    connection = Mock()
+    outbox = OutboxRepository(connection, Mock(), embedding_enabled=False)
+    outbox.append(Mock(event_type="embedding.requested"))
+    connection.execute.assert_not_called()
+
+
+def test_disabled_embeddings_keep_maintenance_handlers(monkeypatch):
+    env = {
+        "DATABASE_URL": "postgresql://unit@localhost/test",
+        "EMBEDDING_ENABLED": "false",
+        "EMBEDDING_API_KEY": "test-embedding",
+        "DEEPSEEK_LLM_API_KEY": "test-chat",
+    }
+    database = Mock()
+    queue = Mock()
+    queue.claim.return_value = None
+    monkeypatch.setattr(
+        "mem_plugin.infrastructure.persistence.postgres.database.Database",
+        Mock(return_value=database),
+    )
+    monkeypatch.setattr(
+        "mem_plugin.infrastructure.jobs.postgres_outbox.PostgresTaskQueue", Mock(return_value=queue)
+    )
+    worker_main(["--once"], environ=env)
+    assert set(queue.claim.call_args.args[2]) == {
+        "consolidation.requested",
+        "consolidation.refresh",
+        "lifecycle.maintain",
+    }

@@ -24,9 +24,12 @@ class PostgresUnitOfWork:
         access: AccessContext,
         embedding_model: str = "qwen3.7-text-embedding-flash",
         embedding_dimension: int = 1024,
+        *,
+        embedding_enabled: bool = True,
     ):
         self.database, self.access = database, access
         self.embedding_model, self.embedding_dimension = embedding_model, embedding_dimension
+        self.embedding_enabled = embedding_enabled
 
     def __enter__(self):
         try:
@@ -42,7 +45,9 @@ class PostgresUnitOfWork:
         self.graph = GraphRepository(self.connection, self.access, self.nodes)
         self.versions = VersionRepository(self.connection, self.access, self.nodes)
         self.audit = AuditRepository(self.connection, self.access)
-        self.outbox = OutboxRepository(self.connection, self.access)
+        self.outbox = OutboxRepository(
+            self.connection, self.access, embedding_enabled=self.embedding_enabled
+        )
         self.vectors = VectorRepository(
             self.connection, self.access, self.nodes, self.embedding_model, self.embedding_dimension
         )

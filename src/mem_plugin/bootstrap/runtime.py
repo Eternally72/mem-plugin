@@ -203,7 +203,7 @@ def main(argv=None):
             role: [sys.executable, "-m", "mem_plugin.bootstrap." + role]
             for role in ("api", "worker", "scheduler")
         }
-        if settings.embedding.api_key:
+        if settings.embedding.enabled and settings.embedding.api_key:
             worker_command = commands["worker"]
             commands["worker"] = [*worker_command, "--task-group", "maintenance"]
             commands["embedding-worker"] = [*worker_command, "--task-group", "embedding"]

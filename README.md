@@ -91,6 +91,7 @@ uv run --no-sync python scripts/init_env.py
 | `MEM_PLUGIN_USER_ID`、`MEM_PLUGIN_AGENT_ID` | 当前凭证绑定的用户与 Agent 身份 |
 | `MEM_PLUGIN_NAMESPACES`、`MEM_PLUGIN_DOMAINS` | namespace 白名单与领域授权 |
 | `EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`、`EMBEDDING_DIMENSION` | 百炼向量服务配置 |
+| `EMBEDDING_ENABLED` | 设为 `false` 后使用关键词检索，暂停向量任务与基于向量的新关联 |
 | `LLM_PROVIDER` | 支持 `deepseek`、`bailian` 和 `openai_compatible` |
 | `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_MODEL`、`MEM_PLUGIN_OPENAI_API_KEY`、`MEM_PLUGIN_OPENAI_TEMPERATURE` | 在插件自己的 `.env` 中设置记忆模型的接口地址、名称、密钥和温度 |
 | `DEEPSEEK_LLM_BASE_URL`、`DEEPSEEK_LLM_API_KEY`、`DEEPSEEK_LLM_MODEL` | DeepSeek LLM 配置 |
@@ -98,6 +99,8 @@ uv run --no-sync python scripts/init_env.py
 | `RETRIEVAL_RERANK_ENABLED` | 可选重排开关；启用时填写独立的 `RERANK_*` 配置 |
 
 Embedding、LLM 与 Rerank 分别管理凭证。模型思考模式、超时和处理预算等参数见 `.env.example`。当前向量 Schema 固定为 `qwen3.7-text-embedding-flash`、1024 维；更换向量空间需要配套迁移与重新向量化。
+
+关闭 Embedding 后，已有记忆及索引会保留。记忆仍可按关键词或 ID 读取，重排由自己的开关控制。新记忆无需排队生成向量。
 
 `.env`、`data/` 和 `dev/` 仅保留在本地，不纳入版本控制。
 

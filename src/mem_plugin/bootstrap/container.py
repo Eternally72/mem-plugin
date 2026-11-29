@@ -11,7 +11,7 @@ from mem_plugin.engine.ports import EmbeddingProvider, LLMProvider, RerankProvid
 
 @dataclass(frozen=True, slots=True)
 class ModelClients:
-    embedding: EmbeddingProvider
+    embedding: EmbeddingProvider | None
     llm: LLMProvider
     reranker: RerankProvider
 
@@ -52,9 +52,9 @@ def create_model_clients(*, llm_provider: str | None = None) -> ModelClients:
         load_rerank_settings(),
     )
     return ModelClients(
-        EmbeddingClient(
-            embedding.base_url, embedding.api_key, embedding.model, embedding.dimension
-        ),
+        EmbeddingClient(embedding.base_url, embedding.api_key, embedding.model, embedding.dimension)
+        if embedding.enabled
+        else None,
         ChatClient(
             llm.provider,
             llm.base_url,
@@ -98,7 +98,13 @@ def create_note_service(
         database.check_schema()
 
         def uow(access):
-            return PostgresUnitOfWork(database, access, embedding.model, embedding.dimension)
+            return PostgresUnitOfWork(
+                database,
+                access,
+                embedding.model,
+                embedding.dimension,
+                embedding_enabled=embedding.enabled,
+            )
 
         tracer = Tracer(PostgresTraceSink(database.engine))
         retrieval = RetrievalService(
@@ -107,7 +113,7 @@ def create_note_service(
             embedding=EmbeddingClient(
                 embedding.base_url, embedding.api_key, embedding.model, embedding.dimension
             )
-            if use_models and embedding.api_key
+            if use_models and embedding.enabled and embedding.api_key
             else None,
             reranker=RerankClient(rerank.provider, rerank.base_url, rerank.api_key, rerank.model)
             if use_models and policy.rerank_enabled and rerank.api_key
@@ -174,12 +180,18 @@ def create_worker(
     handles_maintenance = task_group != "embedding"
     llm = load_llm_settings(environ=environ) if handles_maintenance else None
     lifecycle_settings = load_lifecycle_settings(environ=environ)
-    if not embedding.api_key and (task_group == "embedding" or not lifecycle_settings.enabled):
+    if task_group == "embedding" and not embedding.enabled:
+        raise ConfigurationError("EMBEDDING_ENABLED must be true to start the embedding worker")
+    if (
+        embedding.enabled
+        and not embedding.api_key
+        and (task_group == "embedding" or not lifecycle_settings.enabled)
+    ):
         raise ConfigurationError("EMBEDDING_API_KEY is required to start the worker")
     # Missing LLM does not block accepted notes from acquiring embeddings. Graph jobs wait.
     llm_available = llm is not None and bool(llm.api_key and llm.model)
-    graph_enabled = graph_settings.enabled and llm_available
-    if handles_maintenance and graph_settings.enabled and not graph_enabled:
+    graph_enabled = embedding.enabled and graph_settings.enabled and llm_available
+    if handles_maintenance and embedding.enabled and graph_settings.enabled and not graph_enabled:
         import logging
 
         logging.getLogger(__name__).warning("graph_jobs_waiting_for_llm_configuration")
@@ -190,7 +202,13 @@ def create_worker(
         tracer = Tracer(PostgresTraceSink(database.engine), process_name=process_name)
 
         def uow(access):
-            return PostgresUnitOfWork(database, access, embedding.model, embedding.dimension)
+            return PostgresUnitOfWork(
+                database,
+                access,
+                embedding.model,
+                embedding.dimension,
+                embedding_enabled=embedding.enabled,
+            )
 
         service = (
             EmbeddingService(
@@ -203,7 +221,7 @@ def create_worker(
                 association_enabled=graph_settings.enabled,
                 consolidation_enabled=consolidation_settings.enabled,
             )
-            if task_group != "maintenance" and embedding.api_key
+            if task_group != "maintenance" and embedding.enabled and embedding.api_key
             else None
         )
         graph = (
@@ -301,17 +319,21 @@ def create_scheduler(database_url: str, *, namespace: str | None = None, environ
     try:
         database.check_schema()
         tracer = Tracer(PostgresTraceSink(database.engine), process_name="scheduler")
-        service = SchedulingService(
-            lambda ctx: PostgresUnitOfWork(database, ctx, embedding.model, embedding.dimension),
-            tracer,
-        )
+
+        def uow(ctx):
+            return PostgresUnitOfWork(
+                database,
+                ctx,
+                embedding.model,
+                embedding.dimension,
+                embedding_enabled=embedding.enabled,
+            )
+
+        service = SchedulingService(uow, tracer)
         contexts = tuple(
             AccessContext(settings.user_id, settings.agent_id, ns, settings.domains)
             for ns in ((namespace,) if namespace else settings.namespaces)
         )
-
-        def uow(ctx):
-            return PostgresUnitOfWork(database, ctx, embedding.model, embedding.dimension)
 
         yield Scheduler(
             service,
