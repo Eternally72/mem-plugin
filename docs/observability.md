@@ -21,6 +21,6 @@ Agent 自己推理、读取行情或运行策略时，记忆服务无法获知�
 
 操作日志使用固定字段白名单，记录标识、模型名称、Token 用量、候选数量与错误类型；不输出查询正文、记忆原文、Prompt、完整模型响应、API Key 或 Bearer Token。实际字段取决于该 Span 提供的元数据。失败日志不复制异常正文。后台任务重试仍受现有租约和次数限制。
 
-PostgreSQL Trace/Span 与 Audit 保留原有持久化规则；终端日志不替代它们。按 trace_id 可关联 API、Embedding、检索、整合和后台任务。
+Trace/Span 与 Audit 都持久化在当前数据库后端。SQLite 把诊断轨迹写到数据库文件相邻的 `*.traces.sqlite3`，Audit 随记忆事务提交。按 trace_id 可关联 API、Embedding、检索、整合和后台任务。
 
 更新配置或日志实现后，先按 Ctrl+C 停止现有进程，再执行 `./start.sh`。脚本不会清空数据、迁移数据库或启动外部 Agent。

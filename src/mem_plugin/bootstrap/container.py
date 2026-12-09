@@ -86,11 +86,11 @@ def create_note_service(
     from mem_plugin.engine.services.retrieval import RetrievalService
     from mem_plugin.infrastructure.models.clients import EmbeddingClient, RerankClient
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
-    from mem_plugin.infrastructure.persistence.postgres.database import Database
+    from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
     from mem_plugin.observability.tracing import Tracer
 
-    database = Database(database_url)
+    database = open_database(database_url)
     try:
         embedding = load_embedding_settings(environ=environ)
         policy = load_engine_settings(environ=environ)
@@ -106,7 +106,7 @@ def create_note_service(
                 embedding_enabled=embedding.enabled,
             )
 
-        tracer = Tracer(PostgresTraceSink(database.engine))
+        tracer = Tracer(PostgresTraceSink(database.trace_engine))
         retrieval = RetrievalService(
             uow,
             tracer,
@@ -166,7 +166,7 @@ def create_worker(
     from mem_plugin.infrastructure.jobs.postgres_outbox import PostgresTaskQueue
     from mem_plugin.infrastructure.models.clients import ChatClient, EmbeddingClient
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
-    from mem_plugin.infrastructure.persistence.postgres.database import Database
+    from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
     from mem_plugin.observability.tracing import Tracer
     from mem_plugin.workers.runner import Worker
@@ -195,11 +195,11 @@ def create_worker(
         import logging
 
         logging.getLogger(__name__).warning("graph_jobs_waiting_for_llm_configuration")
-    database = Database(database_url)
+    database = open_database(database_url)
     try:
         database.check_schema()
         process_name = "worker" if handles_maintenance else "embedding-worker"
-        tracer = Tracer(PostgresTraceSink(database.engine), process_name=process_name)
+        tracer = Tracer(PostgresTraceSink(database.trace_engine), process_name=process_name)
 
         def uow(access):
             return PostgresUnitOfWork(
@@ -301,8 +301,8 @@ def create_scheduler(database_url: str, *, namespace: str | None = None, environ
     from mem_plugin.engine.models import AccessContext
     from mem_plugin.engine.services.scheduling import SchedulingService
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
+    from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.credentials import CredentialStore
-    from mem_plugin.infrastructure.persistence.postgres.database import Database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
     from mem_plugin.observability.tracing import Tracer
     from mem_plugin.scheduler.runner import Scheduler
@@ -315,10 +315,10 @@ def create_scheduler(database_url: str, *, namespace: str | None = None, environ
     if namespace is not None and namespace not in settings.namespaces:
         raise ConfigurationError("scheduler namespace is not authorized")
     embedding = load_embedding_settings(environ=environ)
-    database = Database(database_url)
+    database = open_database(database_url)
     try:
         database.check_schema()
-        tracer = Tracer(PostgresTraceSink(database.engine), process_name="scheduler")
+        tracer = Tracer(PostgresTraceSink(database.trace_engine), process_name="scheduler")
 
         def uow(ctx):
             return PostgresUnitOfWork(

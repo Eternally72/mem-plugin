@@ -13,6 +13,13 @@ class ConfigurationError(ValueError):
     pass
 
 
+def _default_user_profile_path() -> Path:
+    checkout = Path(__file__).resolve().parents[3]
+    if checkout.name == "mem-plugin" and (checkout.parent / ".gitmodules").is_file():
+        return checkout.parent / ".mem-plugin" / "USER.md"
+    return Path.home() / "mem-plugin" / "USER.md"
+
+
 def _environment(environ: Mapping[str, str] | None, env_file: Path | None) -> dict[str, str]:
     env: dict[str, str] = {}
     if env_file is not None or environ is None:
@@ -43,6 +50,9 @@ class DatabaseSettings:
     def __post_init__(self) -> None:
         try:
             parsed = urlsplit(self.url)
+            if self.url.startswith("sqlite:////"):
+                if not (parsed.netloc or parsed.query or parsed.fragment or "\0" in parsed.path):
+                    return
             valid = (
                 parsed.scheme in {"postgresql", "postgresql+psycopg"}
                 and parsed.hostname
@@ -55,13 +65,32 @@ class DatabaseSettings:
         except ValueError:
             valid = False
         if not valid:
-            raise ConfigurationError("DATABASE_URL must be a PostgreSQL connection URL")
+            raise ConfigurationError("database requires a local SQLite file or a PostgreSQL URL")
 
 
 def load_database_settings(
     *, environ: Mapping[str, str] | None = None, env_file: Path | None = None
 ) -> DatabaseSettings:
-    return DatabaseSettings(_environment(environ, env_file).get("DATABASE_URL", ""))
+    env = _environment(environ, env_file)
+    # An old deployment with only DATABASE_URL keeps its existing PostgreSQL data.
+    default_backend = "postgresql" if env.get("DATABASE_URL") else "sqlite"
+    backend = env.get("MEM_PLUGIN_DB_BACKEND", default_backend)
+    if backend == "postgresql":
+        url = env.get("DATABASE_URL", "")
+        if not url.startswith(("postgresql://", "postgresql+psycopg://")):
+            raise ConfigurationError("DATABASE_URL must be a PostgreSQL connection URL")
+        return DatabaseSettings(url)
+    if backend != "sqlite":
+        raise ConfigurationError("MEM_PLUGIN_DB_BACKEND must be sqlite or postgresql")
+    try:
+        checkout = Path(__file__).resolve().parents[3]
+        configured_path = (
+            env.get("MEM_PLUGIN_SQLITE_PATH", "").strip() or "data/sqlite/memory.sqlite3"
+        )
+        path = (checkout / Path(configured_path).expanduser()).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ConfigurationError("MEM_PLUGIN_SQLITE_PATH is not a usable path") from exc
+    return DatabaseSettings(f"sqlite:///{path}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +325,8 @@ class Settings:
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
     llm: ModelSettings | None = None
     rerank: ModelSettings | None = None
+    user_profile_path: Path = field(default_factory=_default_user_profile_path)
+    run_profiles_root: Path = field(default_factory=lambda: _default_user_profile_path().parent)
 
     def __post_init__(self) -> None:
         DatabaseSettings(self.database_url)
@@ -354,8 +385,16 @@ def load_settings(
     client_host = "::1" if client_host == "::" else client_host
     if ":" in client_host:
         client_host = f"[{client_host}]"
+    profile_path = env.get("MEM_PLUGIN_USER_PROFILE_PATH", "").strip()
+    try:
+        user_profile = (
+            Path(profile_path).expanduser() if profile_path else _default_user_profile_path()
+        )
+        user_profile_path = user_profile.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ConfigurationError("MEM_PLUGIN_USER_PROFILE_PATH is not a usable path") from exc
     return Settings(
-        database_url=env.get("DATABASE_URL", ""),
+        database_url=load_database_settings(environ=env).url,
         host=host_value,
         port=port_value,
         mcp_url=mcp_url
@@ -373,6 +412,7 @@ def load_settings(
         embedding=load_embedding_settings(environ=env),
         llm=load_llm_settings(environ=env),
         rerank=load_rerank_settings(environ=env),
+        user_profile_path=user_profile_path,
     )
 
 

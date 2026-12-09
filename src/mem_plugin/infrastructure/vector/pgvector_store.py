@@ -5,18 +5,17 @@ import json
 import math
 from uuid import UUID
 
-from pgvector.sqlalchemy import Vector
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
 from mem_plugin.engine.errors import InvalidMemoryInput, MemoryConflict, MemoryNotFound
 from mem_plugin.engine.models import AccessContext, MemoryNode, Scope, SearchFilters, VectorMatch
 from mem_plugin.infrastructure.persistence.postgres.repositories import (
-    VISIBLE,
     NodeRepository,
     _node,
     parameters,
 )
+from mem_plugin.infrastructure.persistence.sql import content_hash
 from mem_plugin.infrastructure.search.postgres_search import bind_filters, filter_sql
 
 
@@ -31,6 +30,14 @@ class VectorRepository:
     ):
         self.connection, self.access, self.nodes = connection, access, nodes
         self.model, self.dimension = model, dimension
+        self.sqlite = connection.dialect.name == "sqlite"
+
+    def _embedding_parameter(self, statement, values):
+        if self.sqlite:
+            return statement, json.dumps(values)
+        from pgvector.sqlalchemy import Vector
+
+        return statement.bindparams(bindparam("embedding", type_=Vector(self.dimension))), values
 
     def _vector(self, vector: tuple[float, ...]) -> list[float]:
         if len(vector) != self.dimension:
@@ -61,7 +68,7 @@ class VectorRepository:
             VALUES (:user_id,:namespace,:id,:version,:model,:dimension,:hash,:embedding)
             ON CONFLICT (node_id) DO UPDATE SET node_version=EXCLUDED.node_version,
             content_hash=EXCLUDED.content_hash,embedding=EXCLUDED.embedding,updated_at=now()""")
-        statement = statement.bindparams(bindparam("embedding", type_=Vector(self.dimension)))
+        statement, embedding = self._embedding_parameter(statement, values)
         self.connection.execute(
             statement,
             {
@@ -71,12 +78,12 @@ class VectorRepository:
                 "model": self.model,
                 "dimension": self.dimension,
                 "hash": content_hash,
-                "embedding": values,
+                "embedding": embedding,
             },
         )
         self.connection.execute(
             text(
-                f"UPDATE memory_nodes SET embedding_status='ready' WHERE {VISIBLE} "
+                f"UPDATE memory_nodes SET embedding_status='ready' WHERE {self.nodes.visible} "
                 "AND id=:id AND version=:version"
             ),
             {**parameters(self.access), "id": node_id, "version": version},
@@ -107,8 +114,9 @@ class VectorRepository:
     ) -> list[VectorMatch]:
         if self.nodes.get(node.id) is None:
             return []
+        column = "embedding" if self.sqlite else "embedding::text"
         raw = self.connection.execute(
-            text("""SELECT embedding::text FROM memory_embeddings
+            text(f"""SELECT {column} FROM memory_embeddings
             WHERE user_id=:user_id AND namespace=:namespace AND node_id=:id
               AND node_version=:version AND content_hash=:hash
               AND embedding_model=:model AND embedding_dimension=:dimension"""),
@@ -149,24 +157,31 @@ class VectorRepository:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
             raise InvalidMemoryInput("candidate limit must be 1..200")
         predicate, filter_values = filter_sql(
-            filters or SearchFilters(), include_dirty_summaries=include_dirty_summaries
+            filters or SearchFilters(),
+            include_dirty_summaries=include_dirty_summaries,
+            sqlite=self.sqlite,
         )
-        statement = text(f"""SELECT n.*, e.embedding <=> CAST(:embedding AS vector) AS distance
-            FROM (SELECT * FROM memory_nodes WHERE {VISIBLE} AND {predicate}) AS n
+        distance = (
+            "cosine_distance(e.embedding,:embedding)"
+            if self.sqlite
+            else "e.embedding <=> CAST(:embedding AS vector)"
+        )
+        fingerprint = content_hash("n.content", self.sqlite)
+        statement = text(f"""SELECT n.*, {distance} AS distance
+            FROM (SELECT * FROM memory_nodes WHERE {self.nodes.visible} AND {predicate}) AS n
             JOIN memory_embeddings e ON e.node_id=n.id
                 AND e.user_id=n.user_id AND e.namespace=n.namespace
             WHERE n.lifecycle_status='active' AND e.node_version=n.version
               AND e.embedding_model=:model AND e.embedding_dimension=:dimension
-              AND e.content_hash=encode(sha256(convert_to(n.content,'UTF8')),'hex')
-            ORDER BY distance,n.id LIMIT :limit""").bindparams(
-            bindparam("embedding", type_=Vector(self.dimension))
-        )
+              AND e.content_hash={fingerprint}
+            ORDER BY distance,n.id LIMIT :limit""")
+        statement, embedding = self._embedding_parameter(statement, values)
         rows = self.connection.execute(
             bind_filters(statement, filter_values),
             {
                 **parameters(self.access),
                 **filter_values,
-                "embedding": values,
+                "embedding": embedding,
                 "limit": limit,
                 "model": self.model,
                 "dimension": self.dimension,

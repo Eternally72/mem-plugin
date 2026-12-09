@@ -1,7 +1,8 @@
 """The public memory-engine contract consumed by interfaces and direct callers."""
 
+from collections.abc import Callable
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from mem_plugin.engine.models import (
@@ -14,6 +15,27 @@ from mem_plugin.engine.models import (
     SearchFilters,
     SemanticRelation,
 )
+
+ProfileSection = Literal["沟通偏好", "工作偏好", "长期约定"]
+ProfileAction = Literal["add", "update", "remove"]
+
+
+class UserProfileAPI(Protocol):
+    """Read and edit the configured personal profile independently of searchable notes."""
+
+    def read(self) -> str: ...
+
+    def patch(
+        self,
+        section: ProfileSection,
+        action: ProfileAction,
+        *,
+        content: str | None,
+        old_content: str | None,
+    ) -> tuple[str, bool]: ...
+
+
+RunProfileResolver = Callable[[str, str], UserProfileAPI | None]
 
 
 class NoteAPI(Protocol):

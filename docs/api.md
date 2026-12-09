@@ -1,6 +1,6 @@
 # MCP 接口
 
-通过 MCP Streamable HTTP 提供记忆操作，所有工具调用统一的 NoteAPI。响应保留结构化记忆、检索通道和来源信息。
+通过 MCP Streamable HTTP 提供记忆操作。数据库工具调用统一的 NoteAPI，响应保留结构化记忆、检索通道和来源信息。个人画像工具读写配置中的 Markdown 文件。
 
 ## 连接与身份
 
@@ -45,6 +45,21 @@ forget 同步删除目标的纠正链及依赖它的派生记忆，清理相关�
 旧的五个下划线工具名称及正文覆盖语义已经退役，请客户端重连并重新发现工具。
 
 Memory 另返回 expires_at、archived_status、needs_review、last_decay_at、restored_at。归档从普通搜索移出，get 按 ID 仍可追溯。restore 校验副本后恢复，过期/被否定/dirty 的事实保持 stale；缺失或损坏副本返回 archive_error，可明确使用 archive 的 repair=true 重建。恢复不覆盖原始事实。完整语义见 [生命周期](memory-lifecycle.md)。
+
+## 个人画像
+
+只有部署者的 `MEM_PLUGIN_MCP_TOKEN` 可以编辑其个人画像。作为 quant-benchmark 子模块运行时默认保存到仓库根目录的 `.mem-plugin/USER.md`，独立运行时使用服务账号的 `~/mem-plugin/USER.md`。可用 `MEM_PLUGIN_USER_PROFILE_PATH` 指定其他路径。
+
+| 工具 | 参数 | 返回 |
+| --- | --- | --- |
+| `memory.profile.get` | 无 | `markdown`。文件缺失时为空字符串 |
+| `memory.profile.patch` | `section`、`action`、按操作提供 `content` 或 `old_content` | `markdown`、`changed` |
+
+`section` 为「沟通偏好」「工作偏好」或「长期约定」。`add` 提供一条单行的 `content`，`update` 提供旧条目的完整 `old_content` 和新 `content`，`remove` 提供 `old_content`。条目文本省略列表符号。新增相同条目返回 `changed=false`，更正或删除时找不到唯一旧条目会返回 `conflict`，此时先重新读取画像。其他栏目和手写备注留在原文件中。
+
+## 运行画像
+
+`memory.run_profile.get` 和 `memory.run_profile.patch` 使用相同的参数和返回格式。服务根据评测凭证选择本轮的 `<run-id>/USER.md`，调用方无需传入文件路径。作为 quant-benchmark 子模块运行时，画像保存到仓库根目录的 `.mem-plugin/<run-id>/USER.md`。
 
 ## 错误
 

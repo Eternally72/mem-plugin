@@ -38,6 +38,7 @@ class SharedTokenVerifier(TokenVerifier):
                 scopes=[],
                 resource=self._resource,
                 subject=self._user_id,
+                claims={"personal_profile": True},
             )
         if self._resolve_scoped is None:
             return None

@@ -71,9 +71,9 @@ async def _probe(url, token):
 
 def check_database(env):
     from mem_plugin.config.settings import load_database_settings
-    from mem_plugin.infrastructure.persistence.postgres.database import Database
+    from mem_plugin.infrastructure.persistence.database import open_database
 
-    database = Database(load_database_settings(environ=env).url)
+    database = open_database(load_database_settings(environ=env).url)
     try:
         database.check_schema()
     finally:
@@ -198,7 +198,7 @@ def main(argv=None):
     try:
         env = load_environment()
         settings = load_settings(environ=env)
-        check_database(env)  # Read only. Migrations remain a separate operator command.
+        check_database(env)
         commands = {
             role: [sys.executable, "-m", "mem_plugin.bootstrap." + role]
             for role in ("api", "worker", "scheduler")

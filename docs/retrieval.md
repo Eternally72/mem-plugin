@@ -7,7 +7,7 @@
 | mode | 行为 | 外部请求 |
 | --- | --- | --- |
 | hybrid（默认） | FTS/子串/trigram 词法候选 + Query Embedding/pgvector 候选，再 RRF 融合 | 配置 Embedding Key 时调用百炼 |
-| keyword | PostgreSQL FTS + 子串 + pg_trgm | 不生成 Query Embedding |
+| keyword | PostgreSQL FTS、子串与 pg_trgm，或 SQLite 子串与关键词匹配 | 不生成 Query Embedding |
 | literal | 大小写不敏感的精确子串，候选按更新时间倒序 | 不生成 Query Embedding |
 
 三种模式都会应用身份、scope、领域、层级、类型、有效时间、发生时间与 JSONB 条件。若启用可选 Rerank，三种模式都会对候选执行重排；默认关闭。
@@ -31,6 +31,8 @@ flowchart LR
 ## 中文、精确字段与时间
 
 FTS 使用 PostgreSQL `simple` 配置、`websearch_to_tsquery`、`ts_rank_cd` 和 GIN；它不是 BM25，也不提供中文分词。中文由转义后的字面子串和 pg_trgm 补充，词法排名依次考虑子串命中、FTS 排名、trigram 相似度和更新时间。百分号、下划线和反斜线不会变成子串通道中的通配符；keyword/hybrid 的 FTS 部分仍支持其查询语法。
+
+SQLite 词法检索优先返回完整子串命中，再按查询关键词命中数排序。启用向量检索时，SQLite 在当前授权范围内计算精确余弦距离，适合本地数据量。
 
 `attributes`、`domain_payload` 使用 JSONB 包含匹配，适合实体、订单 ID、金额等精确条件。金额应沿用调用方既定表示，JSON 数值与字符串不同。`occurred_after/before` 是含边界的发生时间范围；未知发生时间不匹配这些条件。时间必须带时区。
 

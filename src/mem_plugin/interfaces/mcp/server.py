@@ -3,13 +3,27 @@
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 
-from mem_plugin.engine.api import NoteAPI
+from mem_plugin.engine.api import NoteAPI, RunProfileResolver, UserProfileAPI
 from mem_plugin.interfaces.mcp.context import ToolIdentity
-from mem_plugin.interfaces.mcp.tools import archive, feedback, forget, get, record, restore, search
+from mem_plugin.interfaces.mcp.tools import (
+    archive,
+    feedback,
+    forget,
+    get,
+    profile,
+    record,
+    restore,
+    search,
+)
 
 
 def create_server(
-    memory: NoteAPI, *, identity: ToolIdentity, auth: AuthProvider | None = None
+    memory: NoteAPI,
+    *,
+    identity: ToolIdentity,
+    auth: AuthProvider | None = None,
+    user_profile: UserProfileAPI | None = None,
+    run_profile: RunProfileResolver | None = None,
 ) -> FastMCP:
     server = FastMCP(
         "mem-plugin",
@@ -31,4 +45,8 @@ def create_server(
         restore.register,
     ):
         register(server, memory, identity)
+    if user_profile is not None:
+        profile.register(server, user_profile)
+    if run_profile is not None:
+        profile.register_run_profile(server, run_profile)
     return server

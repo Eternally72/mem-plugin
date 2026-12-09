@@ -23,6 +23,8 @@ else:
     from sqlalchemy.pool import NullPool
 
     settings = load_database_settings()
+    if not settings.url.startswith("postgresql"):
+        raise RuntimeError("Alembic requires MEM_PLUGIN_DB_BACKEND=postgresql")
     url = make_url(settings.url).set(drivername="postgresql+psycopg")
     engine = create_engine(url, poolclass=NullPool, hide_parameters=True)
     try:
