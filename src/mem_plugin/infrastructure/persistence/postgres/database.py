@@ -22,6 +22,7 @@ class Database:
             connect_args={"connect_timeout": 5},
             hide_parameters=True,
         )
+        self.trace_engine = self.engine
 
     def check_schema(self) -> None:
         try:

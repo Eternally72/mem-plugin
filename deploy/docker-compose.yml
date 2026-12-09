@@ -28,6 +28,7 @@ services:
       MEM_PLUGIN_HOST: 0.0.0.0
       MEM_PLUGIN_PORT: "8000"
       ARCHIVE_DIR: /app/data/archive
+      MEM_PLUGIN_DB_BACKEND: postgresql
       DATABASE_URL: ${DATABASE_URL_DOCKER:?Initialize the private .env first}
     depends_on:
       postgres:
@@ -47,6 +48,7 @@ services:
     env_file:
       - ../.env
     environment:
+      MEM_PLUGIN_DB_BACKEND: postgresql
       DATABASE_URL: ${DATABASE_URL_DOCKER:?Initialize the private .env first}
     command: ["alembic", "upgrade", "head"]
     healthcheck:
@@ -63,6 +65,7 @@ services:
     env_file:
       - ../.env
     environment:
+      MEM_PLUGIN_DB_BACKEND: postgresql
       DATABASE_URL: ${DATABASE_URL_DOCKER:?Initialize the private .env first}
       ARCHIVE_DIR: /app/data/archive
     volumes:
@@ -85,6 +88,7 @@ services:
     env_file:
       - ../.env
     environment:
+      MEM_PLUGIN_DB_BACKEND: postgresql
       DATABASE_URL: ${DATABASE_URL_DOCKER:?Initialize the private .env first}
     command: ["mem-plugin-scheduler"]
     healthcheck:

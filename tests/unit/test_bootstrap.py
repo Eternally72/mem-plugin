@@ -10,7 +10,12 @@ from mem_plugin.bootstrap.worker import main as worker_main
 
 
 @pytest.mark.parametrize(
-    "overrides", [{"MEM_PLUGIN_PORT": "0"}, {"MEM_PLUGIN_MCP_TOKEN": ""}, {"DATABASE_URL": ""}]
+    "overrides",
+    [
+        {"MEM_PLUGIN_PORT": "0"},
+        {"MEM_PLUGIN_MCP_TOKEN": ""},
+        {"MEM_PLUGIN_DB_BACKEND": "postgresql", "DATABASE_URL": ""},
+    ],
 )
 def test_invalid_configuration_never_opens_a_database(tmp_path, monkeypatch, overrides):
     monkeypatch.chdir(tmp_path)
@@ -58,7 +63,7 @@ def test_missing_dependencies_have_actionable_error():
         timeout=10,
     )
     assert result.returncode == 1
-    assert "uv sync --extra mcp --extra postgres" in result.stderr
+    assert "uv sync --extra mcp --extra sqlite" in result.stderr
 
 
 @pytest.mark.parametrize(

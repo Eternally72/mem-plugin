@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
+sqlite = ["sqlalchemy>=2.0,<2.2"]
 postgres = ["sqlalchemy>=2.0,<2.2", "psycopg[binary]>=3.2,<4", "alembic>=1.16,<2", "pgvector>=0.4,<0.5"]
 mcp = [
     "fastmcp==4.1.6",

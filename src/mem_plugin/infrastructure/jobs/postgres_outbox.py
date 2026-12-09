@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from mem_plugin.engine.errors import MemoryStorageError
 from mem_plugin.engine.models import AccessContext, ClaimedTask, MemoryTask
+from mem_plugin.infrastructure.persistence.sql import add_interval, array_rows
 from mem_plugin.observability.context import current_trace
 from mem_plugin.observability.models import TraceContext
 
@@ -79,12 +80,13 @@ class OutboxRepository:
         }
 
     def lock_claim(self, task: ClaimedTask) -> bool:
+        lock = "" if self.connection.dialect.name == "sqlite" else "FOR UPDATE"
         return (
             self.connection.execute(
-                text("""SELECT id FROM outbox_events
+                text(f"""SELECT id FROM outbox_events
             WHERE id=:id AND user_id=:user AND namespace=:namespace
               AND status='running' AND lease_token=:token AND locked_until>clock_timestamp()
-            FOR UPDATE"""),
+            {lock}"""),
                 self._lease(task),
             ).first()
             is not None
@@ -113,10 +115,13 @@ class OutboxRepository:
         )
 
     def fail(self, task: ClaimedTask, error_type: str, retry_delay: float | None) -> bool:
+        available_at = add_interval(
+            "clock_timestamp()", ":delay", self.connection.dialect.name == "sqlite"
+        )
         return (
             self.connection.execute(
-                text("""UPDATE outbox_events SET status=:status,
-            available_at=clock_timestamp()+(:delay*interval '1 second'),
+                text(f"""UPDATE outbox_events SET status=:status,
+            available_at={available_at},
             last_error=:error,locked_until=NULL,locked_by=NULL,lease_token=NULL
             WHERE id=:id AND user_id=:user AND namespace=:namespace AND status='running'
                 AND lease_token=:token AND locked_until>clock_timestamp()"""),
@@ -159,19 +164,23 @@ class PostgresTaskQueue:
         self, worker_id: str, lease_seconds: float, event_types: tuple[str, ...]
     ) -> ClaimedTask | None:
         with self.engine.begin() as connection:
+            sqlite = connection.dialect.name == "sqlite"
+            event_types_sql = array_rows("types", "text", sqlite)
+            lock = "" if sqlite else "FOR UPDATE SKIP LOCKED"
+            locked_until = add_interval("clock_timestamp()", ":lease", sqlite)
             row = (
                 connection.execute(
-                    text("""WITH candidate AS (
-                SELECT id FROM outbox_events WHERE event_type=ANY(CAST(:types AS text[]))
+                    text(f"""WITH candidate AS (
+                SELECT id FROM outbox_events WHERE event_type IN ({event_types_sql})
                 AND (:all_scopes OR (user_id=:user AND namespace=:ns AND agent_id=:agent))
-                AND (NOT :exclude_test OR left(namespace,9)<>'test_run_') AND (
+                AND (NOT :exclude_test OR substr(namespace,1,9)<>'test_run_') AND (
                     (status='pending' AND available_at<=clock_timestamp()) OR
                     (status='running' AND locked_until<=clock_timestamp()))
-                ORDER BY available_at,created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
-                UPDATE outbox_events e SET status='running',attempts=e.attempts+1,
-                    locked_by=:worker,locked_until=clock_timestamp()+(:lease*interval '1 second'),
+                ORDER BY available_at,created_at,id {lock} LIMIT 1)
+                UPDATE outbox_events SET status='running',attempts=attempts+1,
+                    locked_by=:worker,locked_until={locked_until},
                     lease_token=:token
-                FROM candidate WHERE e.id=candidate.id RETURNING e.*"""),
+                WHERE id IN (SELECT id FROM candidate) RETURNING *"""),
                     {
                         "worker": worker_id,
                         "lease": lease_seconds,

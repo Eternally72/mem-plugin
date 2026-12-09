@@ -7,8 +7,8 @@ from pathlib import Path
 from mem_plugin.config.private_file import write_private_json
 from mem_plugin.config.settings import ConfigurationError, load_settings
 from mem_plugin.engine.errors import MemoryStorageError
+from mem_plugin.infrastructure.persistence.database import open_database
 from mem_plugin.infrastructure.persistence.postgres.credentials import CredentialStore
-from mem_plugin.infrastructure.persistence.postgres.database import Database
 
 
 def main(argv=None):
@@ -24,7 +24,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         settings = load_settings()
-        database = Database(settings.database_url)
+        database = open_database(settings.database_url)
         try:
             database.check_schema()
             store = CredentialStore(database.engine)

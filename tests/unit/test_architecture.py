@@ -113,10 +113,12 @@ def test_no_module_import_cycles():
         visit(name, ())
 
 
-def test_no_embedded_database_backend_or_import():
-    root = Path(__file__).resolve().parents[2] / "src"
+def test_sqlite_driver_imports_stay_in_persistence():
+    root = Path(__file__).resolve().parents[2] / "src" / "mem_plugin"
+    storage = root / "infrastructure" / "persistence" / "sqlite"
     for path in root.rglob("*.py"):
-        assert "sqlite" not in path.name.lower()
+        if path.is_relative_to(storage):
+            continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
                 assert all(alias.name != "sqlite3" for alias in node.names)

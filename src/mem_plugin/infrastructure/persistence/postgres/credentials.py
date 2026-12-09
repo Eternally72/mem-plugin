@@ -1,4 +1,4 @@
-"""Local operator-issued credentials. Only token digests are stored in PostgreSQL."""
+"""Local operator-issued credentials. Persist only token digests."""
 
 import hashlib
 import re

@@ -19,7 +19,7 @@ logger = logging.getLogger("mem_plugin.bootstrap.worker")
 
 
 def main(argv: Sequence[str] | None = None, *, environ=None) -> None:
-    parser = argparse.ArgumentParser(description="Process PostgreSQL memory tasks")
+    parser = argparse.ArgumentParser(description="Process queued memory tasks")
     parser.add_argument("--once", action="store_true", help="Claim at most one available task")
     parser.add_argument("--task-group", choices=("all", "embedding", "maintenance"), default="all")
     args = parser.parse_args(argv)

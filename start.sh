@@ -22,6 +22,11 @@ export UV_PROJECT_ENVIRONMENT="$project_dir/.venv"
 if [[ "${1:-}" == "--with-postgres" ]]; then
     shift
     uv sync --locked --extra mcp --extra postgres
+    uv run --no-sync python -c '
+from mem_plugin.config.settings import load_database_settings
+if not load_database_settings().url.startswith("postgresql"):
+    raise SystemExit("请先在 .env 中设置 MEM_PLUGIN_DB_BACKEND=postgresql。")
+'
     docker compose --env-file .env \
         -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml \
         up -d --wait --pull missing postgres
@@ -29,7 +34,7 @@ if [[ "${1:-}" == "--with-postgres" ]]; then
 fi
 
 if [[ ! -x .venv/bin/python ]]; then
-    echo "缺少本地 Python 环境，请先执行：uv sync --locked --extra mcp --extra postgres" >&2
+    echo "缺少本地 Python 环境，请先执行：uv sync --locked --extra mcp --extra sqlite" >&2
     exit 1
 fi
 

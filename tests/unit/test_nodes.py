@@ -35,8 +35,7 @@ def test_database_config_is_independent_of_mcp_and_does_not_expose_secrets():
         environ={"DATABASE_URL": "postgresql://user:secret@localhost/test"}
     )
     assert "secret" not in repr(settings)
-    with pytest.raises(ConfigurationError):
-        load_database_settings(environ={})
+    assert load_database_settings(environ={}).url.endswith("/data/sqlite/memory.sqlite3")
     with pytest.raises(ConfigurationError):
         load_database_settings(environ={"DATABASE_URL": "sqlite:///file"})
     assert load_embedding_settings(environ={}).dimension == 1024

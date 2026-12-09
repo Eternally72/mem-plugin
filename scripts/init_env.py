@@ -15,14 +15,7 @@ def initialize_env(directory: Path) -> list[str]:
     current = dotenv_values(target, interpolate=False)
     if "MEM_PLUGIN_DATABASE" in current:
         unset_key(target, "MEM_PLUGIN_DATABASE")
-    lines = target.read_text().splitlines(keepends=True)
-    target.write_text(
-        "".join(
-            line
-            for line in lines
-            if not (line.lstrip().startswith("#") and "sqlite" in line.lower())
-        )
-    )
+    existing_postgres = bool(current.get("DATABASE_URL"))
     added = []
     for key, default in template.items():
         generated = {
@@ -35,6 +28,8 @@ def initialize_env(directory: Path) -> list[str]:
             continue
         if key in {"MEM_PLUGIN_MCP_TOKEN", "POSTGRES_PASSWORD"}:
             value = secrets.token_urlsafe(32)
+        elif key == "MEM_PLUGIN_DB_BACKEND" and existing_postgres:
+            value = "postgresql"
         elif key in {"DATABASE_URL", "DATABASE_URL_DOCKER"}:
             user = quote(current.get("POSTGRES_USER") or "mem_plugin", safe="")
             password = quote(current.get("POSTGRES_PASSWORD") or "", safe="")

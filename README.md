@@ -2,7 +2,7 @@
 
 面向 Personal Agent 的独立记忆服务，提供基于 MCP Streamable HTTP 的持久化记忆接口。
 
-系统以原子记忆为基础，结合语义关联、L0–L3 层级整合与混合检索，为 Agent 提供可追溯的历史信息。Python 服务通过 uv 在本机运行，PostgreSQL 与 pgvector 通过 Docker 部署。
+系统以原子记忆为基础，结合语义关联、L0–L3 层级整合与混合检索，为 Agent 提供可追溯的历史信息。Python 服务通过 uv 在本机运行，默认使用 SQLite，也支持 PostgreSQL 与 pgvector。
 
 [系统架构](#系统架构) · [使用指南](#使用指南)
 
@@ -22,7 +22,7 @@ flowchart TB
         Scheduler["Scheduler"] -->|"创建周期任务"| Engine
     end
 
-    Engine -->|"持久化 · 检索 · Outbox"| DB[("PostgreSQL + pgvector")]
+    Engine -->|"持久化 · 检索 · Outbox"| DB[("SQLite / PostgreSQL")]
     DB -->|"领取异步任务"| Worker
     Engine -->|"模型适配器"| Models["Embedding · LLM · 可选 Rerank"]
     Engine -->|"归档适配器"| Archive["文件归档存储"]
@@ -32,10 +32,10 @@ flowchart TB
 | --- | --- | --- |
 | 接入层 | `interfaces/` | MCP 工具、认证、参数校验、身份上下文与健康检查 |
 | 记忆核心 | `engine/` | 记忆读写、纠正与删除、检索、关联、层级整合和生命周期管理 |
-| 基础设施层 | `infrastructure/` | PostgreSQL、向量索引、模型服务、Outbox、归档与观测数据存储 |
+| 基础设施层 | `infrastructure/` | SQLite、PostgreSQL、检索、模型服务、Outbox、归档与观测数据存储 |
 | 运行支撑 | `bootstrap/`、`config/`、`workers/`、`scheduler/`、`observability/` | 依赖组装、配置、任务执行、周期调度与 Trace / Span 上下文 |
 
-运行时由 API、Worker 和 Scheduler 三个独立进程组成，共享同一 PostgreSQL 数据库。API 提供同步记忆接口；Worker 消费 Outbox，执行向量生成、关联与整合；Scheduler 定期提交整合及生命周期任务。`start.sh` 统一管理三个进程，数据库迁移通过独立命令执行。
+运行时由 API、Worker 和 Scheduler 三个独立进程组成，共享所选数据库。API 提供同步记忆接口，Worker 消费 Outbox，执行向量生成、关联与整合，Scheduler 定期提交整合及生命周期任务。`start.sh` 统一管理三个进程。
 
 ### 记忆模型与处理流程
 
@@ -63,8 +63,8 @@ L1–L3 为派生记忆，通过相邻层级的 DAG 保留来源；语义关联�
 ### 运行要求
 
 - Linux 或 WSL，具备 Bash 环境。
-- Python 3.12+ 与 uv。
-- Docker 与 Docker Compose。
+- Python 3.12+ 与 uv。本地 SQLite 需要 Python 内置的 SQLite 3.38 或更新版本。
+- 选择 PostgreSQL 的容器部署时需要 Docker 与 Docker Compose。
 - 用于语义检索的百炼 Embedding 凭证，以及用于关联和层级整合的百炼或 DeepSeek LLM 凭证。
 
 以下命令均在仓库根目录执行。
@@ -72,7 +72,7 @@ L1–L3 为派生记忆，通过相邻层级的 DAG 保留来源；语义关联�
 ### 1. 安装依赖
 
 ```bash
-uv sync --locked --extra mcp --extra postgres
+uv sync --locked --extra mcp --extra sqlite
 uv run --no-sync python scripts/init_env.py
 ```
 
@@ -87,9 +87,12 @@ uv run --no-sync python scripts/init_env.py
 | `MEM_PLUGIN_MCP_URL` | Agent 访问地址，默认 `http://127.0.0.1:8000/mcp` |
 | `MEM_PLUGIN_MCP_TOKEN` | MCP Bearer Token，由初始化脚本生成 |
 | `MEM_PLUGIN_HOST`、`MEM_PLUGIN_PORT` | 服务监听地址，默认 `127.0.0.1:8000` |
-| `DATABASE_URL` | 本机 Python 进程使用的 PostgreSQL 连接地址 |
+| `MEM_PLUGIN_DB_BACKEND` | 默认 `sqlite`，使用 PostgreSQL 时设为 `postgresql` |
+| `MEM_PLUGIN_SQLITE_PATH` | SQLite 数据库路径，默认 `data/sqlite/memory.sqlite3`，相对路径以插件目录为基准 |
+| `DATABASE_URL` | 选用 PostgreSQL 时的本机连接地址 |
 | `MEM_PLUGIN_USER_ID`、`MEM_PLUGIN_AGENT_ID` | 当前凭证绑定的用户与 Agent 身份 |
 | `MEM_PLUGIN_NAMESPACES`、`MEM_PLUGIN_DOMAINS` | namespace 白名单与领域授权 |
+| `MEM_PLUGIN_USER_PROFILE_PATH` | 个人画像文件。作为 quant-benchmark 子模块运行时使用仓库根目录的 `.mem-plugin/USER.md`，独立运行时默认 `~/mem-plugin/USER.md` |
 | `EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`、`EMBEDDING_DIMENSION` | 百炼向量服务配置 |
 | `EMBEDDING_ENABLED` | 设为 `false` 后使用关键词检索，暂停向量任务与基于向量的新关联 |
 | `LLM_PROVIDER` | 支持 `deepseek`、`bailian` 和 `openai_compatible` |
@@ -104,25 +107,19 @@ Embedding、LLM 与 Rerank 分别管理凭证。模型思考模式、超时和�
 
 `.env`、`data/` 和 `dev/` 仅保留在本地，不纳入版本控制。
 
-### 3. 启动数据库并应用迁移
-
-```bash
-docker compose --env-file .env \
-  -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml \
-  up -d --wait --pull never postgres
-
-uv run --no-sync alembic upgrade head
-```
-
-数据库归属 `mem-plugin` Compose 项目，使用持久化卷，默认映射至 `127.0.0.1:55433`。部署配置固定镜像摘要并优先复用本机镜像；首次安装若无对应镜像，需先使用 `docker pull` 拉取 `deploy/docker-compose.yml` 中 `postgres.image` 指定的完整地址。
-
-也可以运行 `./start.sh --with-postgres`，由脚本准备本地依赖、启动数据库、应用迁移并启动三个服务。修改数据库端口时，同步调整 `DATABASE_URL`。
-
-### 4. 启动与验证
+### 3. 启动服务
 
 ```bash
 ./start.sh
 ```
+
+SQLite 在首次启动时自动初始化。数据库与诊断文件保存在 `mem-plugin/data/sqlite/`，归档按 `ARCHIVE_DIR` 保存。所有工具继续根据 MCP 凭证限制可访问的身份和命名空间。测试凭证各自对应独立命名空间。
+
+切换数据库前先停止服务，并在 `.env` 中修改 `MEM_PLUGIN_DB_BACKEND`。两种数据库各自保留自己的数据和 MCP 凭证。续跑已有评测时使用该轮原来的数据库，切换后以新的 `run_id` 启动评测。
+
+使用容器里的 PostgreSQL 时，设为 `postgresql`，填好 `DATABASE_URL`，再运行 `./start.sh --with-postgres`。脚本安装 PostgreSQL 依赖、启动容器并应用 Alembic 迁移。容器默认映射至 `127.0.0.1:55433`。使用已有 PostgreSQL 时，安装 `--extra mcp --extra postgres` 后运行 `uv run --no-sync alembic upgrade head`，再执行 `./start.sh`。
+
+### 4. 验证
 
 启动器依次创建 API、Worker 和 Scheduler 进程，完成带认证的 MCP 工具发现后输出 `"status": "ready"`。
 
@@ -135,7 +132,7 @@ uv run --no-sync python examples/client.py
 
 `/health` 仅表示 HTTP 进程存活。客户端示例中的搜索会按配置使用检索模型。
 
-终端持续显示带进程角色和 Trace ID 的日志，文件默认位于 `data/runtime/`。从插件目录运行 `./stop.sh`，或在启动终端按 Ctrl+C，可正常停止 API、Worker 和 Scheduler。PostgreSQL 继续运行。完成首次初始化后，日常启动执行 `./start.sh`。升级涉及 Schema 变更时，先执行迁移。
+终端持续显示带进程角色和 Trace ID 的日志，文件默认位于 `data/runtime/`。从插件目录运行 `./stop.sh`，或在启动终端按 Ctrl+C，可正常停止 API、Worker 和 Scheduler。PostgreSQL 部署的数据库容器需要单独停止。
 
 ### 5. 连接 Agent
 
@@ -161,8 +158,13 @@ uv run --no-sync python examples/client.py
 | `memory.forget` | 删除指定事实及相关副本 |
 | `memory.archive` | 将记忆归档 |
 | `memory.restore` | 恢复已归档记忆 |
+| `memory.profile.get` | 读取已确认的长期用户偏好 |
+| `memory.profile.patch` | 逐条新增、更正或删除个人画像条目 |
+| `memory.run_profile.get`、`memory.run_profile.patch` | 通过评测凭证读写本轮画像 |
 
 用户与 Agent 身份由服务端凭证绑定。通常省略工具参数中的 `namespace`，使用服务端默认空间。一次 `memory.record` 对应一条 Note，调用方负责区分可独立检索或纠正的事实。
+
+部署者凭证可调用 `memory.profile.get` 和 `memory.profile.patch` 访问个人画像。读取空画像时返回空文本，首次保存时自动创建 `USER.md`。默认栏目为「沟通偏好」「工作偏好」「长期约定」。宿主加载 Memory Skill 后可以在个人会话开始时读取画像，并在用户明确要求保存、更正或忘记长期偏好时按条更新。[画像工具参数](docs/api.md#个人画像)
 
 ### 6. 隔离测试轮次
 
@@ -176,6 +178,8 @@ uv run --no-sync mem-plugin credentials issue --label research-round-a \
 客户端读取私有连接文件中的 URL，并在每次 MCP HTTP 请求中发送 `Authorization` Bearer 请求头。Token 在服务端绑定标签和命名空间。工具参数 `namespace` 可以省略，也可以使用凭证绑定的标签。服务拒绝其它空间。部署到其他机器可访问的地址时，使用 HTTPS，并将公开的 MCP URL 填到 `MEM_PLUGIN_MCP_URL`。
 
 默认有效期为 7 天。轮换立即使旧 Token 失效，并保留标签对应的记忆。撤销后，该标签需要重新轮换才能访问。原有 `MEM_PLUGIN_MCP_TOKEN` 对应部署者自己的配置空间。
+
+quant-benchmark 的轨迹凭证也可以读写绑定的运行画像。文件在父仓库的 `.mem-plugin/<run-id>/USER.md`，首次写入时创建。
 
 ```bash
 uv run --no-sync mem-plugin credentials rotate --label research-round-a \

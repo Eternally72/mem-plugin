@@ -12,7 +12,7 @@ MAX_KEYWORDS = 8
 
 
 def filter_sql(
-    filters: SearchFilters | None, *, include_dirty_summaries: bool = False
+    filters: SearchFilters | None, *, include_dirty_summaries: bool = False, sqlite: bool = False
 ) -> tuple[str, dict[str, object]]:
     conditions = ["lifecycle_status='active'"]
     if not include_dirty_summaries:
@@ -39,7 +39,9 @@ def filter_sql(
     for key in ("attributes", "domain_payload"):
         value = getattr(filters, key)
         if value:
-            conditions.append(f"{key} @> :{key}_filter")
+            conditions.append(
+                f"json_contains({key},:{key}_filter)" if sqlite else f"{key} @> :{key}_filter"
+            )
             values[key + "_filter"] = value
     return " AND ".join(conditions), values
 
@@ -57,6 +59,23 @@ def substring_pattern(query):
 
 
 def lexical_rows(connection, access, visibility, query, limit, filters, threshold):
+    if connection.dialect.name == "sqlite":
+        predicate, values = filter_sql(filters, sqlite=True)
+        terms = _keywords(query)
+        statement = text(f"""WITH matches AS (
+            SELECT *,instr(casefold(content),:query)>0 AS exact_match,
+                (SELECT count(*) FROM json_each(:keywords)
+                 WHERE instr(casefold(content),value)>0) AS keyword_hits
+            FROM memory_nodes WHERE {visibility} AND {predicate})
+            SELECT * FROM matches WHERE exact_match OR keyword_hits>0
+            ORDER BY exact_match DESC,keyword_hits DESC,updated_at DESC,id LIMIT :limit""")
+        return [
+            {key: value for key, value in row.items() if key not in ("exact_match", "keyword_hits")}
+            for row in connection.execute(
+                bind_filters(statement, values),
+                {**access, **values, "limit": limit, "query": query.casefold(), "keywords": terms},
+            ).mappings()
+        ]
     predicate, values = filter_sql(filters)
     # Transaction-local threshold is reset when this short read transaction closes.
     connection.execute(
@@ -83,13 +102,7 @@ def lexical_rows(connection, access, visibility, query, limit, filters, threshol
     )
     if rows:
         return rows
-    keywords = list(
-        dict.fromkeys(
-            term
-            for term in KEYWORD.findall(query.lower())
-            if len(term) >= (4 if term.isdecimal() else 2)
-        )
-    )[:MAX_KEYWORDS]
+    keywords = _keywords(query.lower())
     if len(keywords) < 2:
         return rows
     # Whole-query FTS requires every term. Recover candidates that mention some
@@ -107,3 +120,11 @@ def lexical_rows(connection, access, visibility, query, limit, filters, threshol
         .mappings()
         .all()
     )
+
+
+def _keywords(query):
+    return list(
+        dict.fromkeys(
+            term for term in KEYWORD.findall(query) if len(term) >= (4 if term.isdecimal() else 2)
+        )
+    )[:MAX_KEYWORDS]

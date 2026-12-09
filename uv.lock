@@ -776,6 +776,9 @@ postgres = [
     { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
 ]
+sqlite = [
+    { name = "sqlalchemy" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -792,10 +795,11 @@ requires-dist = [
     { name = "pydantic", marker = "extra == 'mcp'", specifier = ">=2.11,<3" },
     { name = "python-dotenv", marker = "extra == 'mcp'", specifier = ">=1.2,<2" },
     { name = "sqlalchemy", marker = "extra == 'postgres'", specifier = ">=2.0,<2.2" },
+    { name = "sqlalchemy", marker = "extra == 'sqlite'", specifier = ">=2.0,<2.2" },
     { name = "starlette", marker = "extra == 'mcp'", specifier = ">=1.10,<2" },
     { name = "uvicorn", marker = "extra == 'mcp'", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["postgres", "mcp"]
+provides-extras = ["sqlite", "postgres", "mcp"]
 
 [package.metadata.requires-dev]
 dev = [

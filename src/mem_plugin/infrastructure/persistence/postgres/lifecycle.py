@@ -6,12 +6,15 @@ from sqlalchemy import text
 
 from mem_plugin.engine.errors import MemoryAccessDenied
 from mem_plugin.engine.models import ArchiveManifest
-from mem_plugin.infrastructure.persistence.postgres.repositories import VISIBLE, _node, parameters
+from mem_plugin.infrastructure.persistence.postgres.repositories import _node, parameters
+from mem_plugin.infrastructure.persistence.sql import add_interval, array_rows
 
 
 class LifecycleRepository:
     def __init__(self, connection, access, nodes):
         self.connection, self.access, self.nodes = connection, access, nodes
+        self.sqlite = nodes.sqlite
+        self.visible = nodes.visible
 
     def due(self, now, policy, limit):
         params = {
@@ -40,29 +43,37 @@ class LifecycleRepository:
             if delete_clauses
             else "0"
         )
+        greatest = "max" if self.sqlite else "GREATEST"
+        review_at = add_interval("anchor", "review_days", self.sqlite, days=True)
+        decay_at = add_interval(
+            f"{greatest}(anchor,COALESCE(last_decay_at,anchor))",
+            ":decay_seconds",
+            self.sqlite,
+        )
+        grace_at = add_interval("restored_at", ":grace", self.sqlite, days=True)
+        archive_at = add_interval("anchor", "archive_days", self.sqlite, days=True)
         rows = self.connection.execute(
             text(f"""WITH scoped AS (
             SELECT *,{expressions["review_after_days"]} AS review_days,
               {expressions["archive_after_days"]} AS archive_days,
               {expressions["confidence_half_life_days"]} AS half_life,
               {expressions["retention_delete"]} AS retention_delete,
-              GREATEST(created_at,COALESCE(last_confirmed_at,created_at)) AS anchor
-            FROM memory_nodes WHERE {VISIBLE})
-            SELECT * FROM memory_nodes WHERE {VISIBLE} AND id IN (
+              {greatest}(created_at,COALESCE(last_confirmed_at,created_at)) AS anchor
+            FROM memory_nodes WHERE {self.visible})
+            SELECT * FROM memory_nodes WHERE {self.visible} AND id IN (
              SELECT n.id FROM scoped n WHERE lifecycle_status IN ('active','stale','archived')
              AND (
               ((lifecycle_status='active' OR archived_status='active')
                 AND valid_until IS NOT NULL AND valid_until<=:now)
               OR (lifecycle_status='active' AND NOT needs_review AND review_days>0
-                  AND anchor+review_days*interval '1 day'<=:now)
+                  AND {review_at}<=:now)
               OR (lifecycle_status='active' AND confidence IS NOT NULL AND half_life>0
-                  AND GREATEST(anchor,COALESCE(last_decay_at,anchor))
-                      +:decay_seconds*interval '1 second'<=:now)
+                  AND {decay_at}<=:now)
               OR ((lifecycle_status<>'archived' OR retention_delete=1)
                   AND (retention_delete=1 OR restored_at IS NULL
-            OR restored_at+:grace*interval '1 day'<=:now)
+            OR {grace_at}<=:now)
                   AND ((expires_at IS NOT NULL AND expires_at<=:now)
-                       OR (archive_days>0 AND anchor+archive_days*interval '1 day'<=:now)))
+                       OR (archive_days>0 AND {archive_at}<=:now)))
               OR EXISTS(SELECT 1 FROM memory_archive_manifests m WHERE m.user_id=:user_id
                   AND m.namespace=:namespace AND m.node_id=n.id AND m.status='writing'))
              AND NOT EXISTS(SELECT 1 FROM outbox_events e WHERE e.user_id=:user_id
@@ -96,7 +107,7 @@ class LifecycleRepository:
         ):
             values = self.connection.execute(
                 text(f"""WITH visible AS (
-                SELECT id FROM memory_nodes WHERE {VISIBLE})
+                SELECT id FROM memory_nodes WHERE {self.visible})
                 SELECT e.* FROM {table} e JOIN visible a ON e.{first}=a.id
                 JOIN visible b ON e.{second}=b.id WHERE e.user_id=:user_id
             AND e.namespace=:namespace
@@ -124,13 +135,14 @@ class LifecycleRepository:
         return ArchiveManifest(**row) if row else None
 
     def reserve(self, manifest):
+        source_ids = ":source_ids" if self.sqlite else "CAST(:source_ids AS uuid[])"
         self.connection.execute(
-            text("""INSERT INTO memory_archive_manifests
+            text(f"""INSERT INTO memory_archive_manifests
             (user_id,namespace,node_id,storage_key,operation_id,checksum,record_count,
              byte_count,node_version,source_status,status,source_ids)
             VALUES (:user_id,:namespace,:node_id,:storage_key,:operation_id,:checksum,
                     :record_count,:byte_count,:node_version,:source_status,:status,
-                    CAST(:source_ids AS uuid[]))
+                    {source_ids})
             ON CONFLICT(user_id,namespace,node_id) DO UPDATE SET operation_id=EXCLUDED.operation_id,
               checksum=EXCLUDED.checksum,record_count=EXCLUDED.record_count,
               byte_count=EXCLUDED.byte_count,
@@ -150,7 +162,7 @@ class LifecycleRepository:
             archived_status=CASE WHEN lifecycle_status='archived'
             THEN COALESCE(archived_status,'stale') ELSE lifecycle_status END,
             lifecycle_status='archived',embedding_status='pending',lifecycle_revision=lifecycle_revision+1,
-            updated_at=now() WHERE {VISIBLE} AND id=:id"""),
+            updated_at=now() WHERE {self.visible} AND id=:id"""),
             params,
         )
         self.connection.execute(
@@ -177,7 +189,8 @@ class LifecycleRepository:
             archived_status=NULL,restored_at=:now,
             embedding_status=CASE WHEN lifecycle_status='archived' THEN 'pending'
             ELSE embedding_status END,
-            lifecycle_revision=lifecycle_revision+1,updated_at=:now WHERE {VISIBLE} AND id=:id"""),
+            lifecycle_revision=lifecycle_revision+1,updated_at=:now
+            WHERE {self.visible} AND id=:id"""),
             {**parameters(self.access), "id": node.id, "status": status, "now": now},
         )
 
@@ -189,7 +202,7 @@ class LifecycleRepository:
             archived_status=CASE WHEN :expire AND lifecycle_status='archived' THEN 'stale'
                 ELSE archived_status END,
             needs_review=needs_review OR :review,confidence=:confidence,last_decay_at=:decay_at,
-            lifecycle_revision=lifecycle_revision+1 WHERE {VISIBLE} AND id=:id"""),
+            lifecycle_revision=lifecycle_revision+1 WHERE {self.visible} AND id=:id"""),
             {
                 **parameters(self.access),
                 "id": node.id,
@@ -208,20 +221,32 @@ class LifecycleRepository:
         )
 
     def related_archives(self, node_ids):
+        ids = self.nodes.ids_sql
+        overlaps = (
+            f"EXISTS(SELECT 1 FROM json_each(source_ids) WHERE value IN ({ids}))"
+            if self.sqlite
+            else "source_ids && CAST(:ids AS uuid[])"
+        )
         rows = self.connection.execute(
-            text("""SELECT node_id,storage_key,operation_id,checksum,
+            text(f"""SELECT node_id,storage_key,operation_id,checksum,
             record_count,byte_count,node_version,source_status,status,source_ids
             FROM memory_archive_manifests WHERE user_id=:user_id AND namespace=:namespace
-            AND (node_id=ANY(CAST(:ids AS uuid[])) OR source_ids && CAST(:ids AS uuid[]))"""),
+            AND (node_id IN ({ids}) OR {overlaps})"""),
             {**parameters(self.access), "ids": list(node_ids)},
         ).mappings()
         return [ArchiveManifest(**row) for row in rows]
 
     def invalidate_manifest(self, node_id, removed_ids):
+        removed = array_rows("removed", "uuid", self.sqlite)
+        retained = (
+            f"(SELECT json_group_array(value) FROM json_each(source_ids)"
+            f" WHERE value NOT IN ({removed}))"
+            if self.sqlite
+            else f"ARRAY(SELECT ref FROM unnest(source_ids) ref WHERE ref NOT IN ({removed}))"
+        )
         self.connection.execute(
-            text("""UPDATE memory_archive_manifests SET status='invalidated',
-            source_ids=ARRAY(SELECT ref
-            FROM unnest(source_ids) ref WHERE NOT ref=ANY(CAST(:removed AS uuid[]))),
+            text(f"""UPDATE memory_archive_manifests SET status='invalidated',
+            source_ids={retained},
             updated_at=now() WHERE user_id=:user_id AND namespace=:namespace AND node_id=:id"""),
             {**parameters(self.access), "id": node_id, "removed": list(removed_ids)},
         )
