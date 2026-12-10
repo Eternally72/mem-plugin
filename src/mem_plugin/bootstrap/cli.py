@@ -13,6 +13,10 @@ def main(argv=None):
         from mem_plugin.bootstrap.credentials import main as credentials
 
         return credentials(args[1:])
+    if args and args[0] == "reembed":
+        from mem_plugin.bootstrap.reembed import main as reembed
+
+        return reembed(args[1:])
     from mem_plugin.bootstrap.api import main as api
 
     return api(args)

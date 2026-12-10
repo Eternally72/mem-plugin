@@ -44,12 +44,19 @@ def _node(row) -> MemoryNode:
 
 
 class NodeRepository:
-    def __init__(self, connection: Connection, access: AccessContext):
+    def __init__(
+        self,
+        connection: Connection,
+        access: AccessContext,
+        embedding_model: str = "qwen3.7-text-embedding-flash",
+        embedding_dimension: int = 1024,
+    ):
         self.connection = connection
         self.access = access
         self.sqlite = connection.dialect.name == "sqlite"
         self.visible = visibility(connection)
         self.ids_sql = array_rows("ids", "uuid", self.sqlite)
+        self.embedding_model, self.embedding_dimension = embedding_model, embedding_dimension
 
     def ids(self, limit: int) -> tuple[UUID, ...]:
         return tuple(
@@ -125,6 +132,8 @@ class NodeRepository:
             embedding_status=CASE WHEN EXISTS(SELECT 1 FROM memory_embeddings e
                 WHERE e.node_id=memory_nodes.id AND e.user_id=memory_nodes.user_id
                 AND e.namespace=memory_nodes.namespace
+                AND e.embedding_model=:embedding_model
+                AND e.embedding_dimension=:embedding_dimension
                 AND e.content_hash={fingerprint})
                 THEN 'ready' ELSE 'pending' END
             WHERE {self.visible} AND id=:id AND version=:expected_version AND level>0"""),
@@ -138,6 +147,8 @@ class NodeRepository:
                 "confidence": node.confidence,
                 "lifecycle": node.lifecycle_status,
                 "fingerprint": node.consolidation_hash,
+                "embedding_model": self.embedding_model,
+                "embedding_dimension": self.embedding_dimension,
             },
         )
         if result.rowcount != 1:

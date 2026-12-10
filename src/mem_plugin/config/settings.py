@@ -103,13 +103,21 @@ class EmbeddingSettings:
     enabled: bool = True
 
     def __post_init__(self):
-        if self.provider != "bailian":
-            raise ConfigurationError("EMBEDDING_PROVIDER must be bailian")
+        spaces = {
+            "bailian": ("qwen3.7-text-embedding-flash", 1024),
+            "tei": ("BAAI/bge-small-zh-v1.5", 512),
+        }
+        if self.provider not in spaces:
+            raise ConfigurationError("EMBEDDING_PROVIDER must be bailian or tei")
         _model_url(self.base_url)
-        if self.model != "qwen3.7-text-embedding-flash" or self.dimension != 1024:
+        if (self.model, self.dimension) != spaces[self.provider]:
             raise ConfigurationError(
                 "embedding model/dimension differs from schema; a migration is required"
             )
+
+    @property
+    def configured(self) -> bool:
+        return self.enabled and (self.provider == "tei" or bool(self.api_key.strip()))
 
 
 def load_embedding_settings(
@@ -119,6 +127,16 @@ def load_embedding_settings(
     enabled = env.get("EMBEDDING_ENABLED", "true").lower()
     if enabled not in {"true", "false"}:
         raise ConfigurationError("EMBEDDING_ENABLED must be true or false")
+    provider = env.get("EMBEDDING_PROVIDER", "bailian")
+    if provider == "tei":
+        return EmbeddingSettings(
+            model=env.get("TEI_EMBEDDING_MODEL", "BAAI/bge-small-zh-v1.5"),
+            dimension=_number(env, "TEI_EMBEDDING_DIMENSION", 512, int, 512, 512),
+            provider=provider,
+            base_url=env.get("TEI_EMBEDDING_BASE_URL", "http://127.0.0.1:18081/v1"),
+            api_key=env.get("TEI_EMBEDDING_API_KEY", ""),
+            enabled=enabled == "true",
+        )
     try:
         dimension = int(env.get("EMBEDDING_DIMENSION", "1024"))
     except ValueError as exc:
@@ -126,7 +144,7 @@ def load_embedding_settings(
     return EmbeddingSettings(
         env.get("EMBEDDING_MODEL", "qwen3.7-text-embedding-flash"),
         dimension,
-        env.get("EMBEDDING_PROVIDER", "bailian"),
+        provider,
         env.get("EMBEDDING_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         env.get("EMBEDDING_API_KEY", ""),
         enabled=enabled == "true",
@@ -221,13 +239,36 @@ def load_llm_settings(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RerankSettings:
+    provider: str
+    base_url: str
+    model: str
+    api_key: str = field(repr=False)
+
+    def __post_init__(self):
+        _model_url(self.base_url)
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.model.strip()) and (self.provider == "tei" or bool(self.api_key.strip()))
+
+
 def load_rerank_settings(
     *, environ: Mapping[str, str] | None = None, env_file: Path | None = None
-) -> ModelSettings:
+) -> RerankSettings:
     env = _environment(environ, env_file)
-    if env.get("RERANK_PROVIDER", "bailian") != "bailian":
-        raise ConfigurationError("RERANK_PROVIDER must be bailian")
-    return ModelSettings(
+    provider = env.get("RERANK_PROVIDER", "bailian")
+    if provider == "tei":
+        return RerankSettings(
+            "tei",
+            env.get("TEI_RERANK_BASE_URL", "http://127.0.0.1:18082"),
+            env.get("TEI_RERANK_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"),
+            env.get("TEI_RERANK_API_KEY", ""),
+        )
+    if provider != "bailian":
+        raise ConfigurationError("RERANK_PROVIDER must be bailian or tei")
+    return RerankSettings(
         "bailian",
         env.get("RERANK_BASE_URL", "https://dashscope.aliyuncs.com/api/v1"),
         env.get("RERANK_MODEL", "qwen3.7-text-rerank"),
@@ -252,6 +293,7 @@ class EngineSettings:
     rrf_k: int = 60
     trigram_threshold: float = 0.2
     rerank_enabled: bool = False
+    rerank_max_candidates: int | None = None
 
 
 def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
@@ -259,12 +301,16 @@ def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
     enabled = env.get("RETRIEVAL_RERANK_ENABLED", "false").lower()
     if enabled not in {"true", "false"}:
         raise ConfigurationError("RETRIEVAL_RERANK_ENABLED must be true or false")
+    rerank_cap = None
+    if env.get("RETRIEVAL_RERANK_MAX_CANDIDATES") or env.get("RERANK_PROVIDER") == "tei":
+        rerank_cap = _number(env, "RETRIEVAL_RERANK_MAX_CANDIDATES", 8, int, 1, 200)
     return EngineSettings(
         _number(env, "MEM_PLUGIN_MAX_NOTE_CHARACTERS", 16000, int, 1, 16000),
         _number(env, "RETRIEVAL_CANDIDATE_LIMIT", 50, int, 1, 200),
         _number(env, "RETRIEVAL_RRF_K", 60, int, 1, 10000),
         _number(env, "RETRIEVAL_TRIGRAM_THRESHOLD", 0.2, float, 0.01, 1),
         enabled == "true",
+        rerank_cap,
     )
 
 

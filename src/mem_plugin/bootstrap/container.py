@@ -16,6 +16,18 @@ class ModelClients:
     reranker: RerankProvider
 
 
+def _embedding_client(settings):
+    from mem_plugin.infrastructure.models.clients import EmbeddingClient
+
+    return EmbeddingClient(
+        settings.base_url,
+        settings.api_key,
+        settings.model,
+        settings.dimension,
+        provider=settings.provider,
+    )
+
+
 def _lifecycle(uow, tracer, settings, consolidation_enabled):
     from mem_plugin.engine.models import LifecyclePolicy, TypeLifecyclePolicy
     from mem_plugin.engine.services.lifecycle import LifecycleService
@@ -44,7 +56,7 @@ def create_model_clients(*, llm_provider: str | None = None) -> ModelClients:
         load_llm_settings,
         load_rerank_settings,
     )
-    from mem_plugin.infrastructure.models.clients import ChatClient, EmbeddingClient, RerankClient
+    from mem_plugin.infrastructure.models.clients import ChatClient, RerankClient
 
     embedding, llm, rerank = (
         load_embedding_settings(),
@@ -52,9 +64,7 @@ def create_model_clients(*, llm_provider: str | None = None) -> ModelClients:
         load_rerank_settings(),
     )
     return ModelClients(
-        EmbeddingClient(embedding.base_url, embedding.api_key, embedding.model, embedding.dimension)
-        if embedding.enabled
-        else None,
+        _embedding_client(embedding) if embedding.enabled else None,
         ChatClient(
             llm.provider,
             llm.base_url,
@@ -84,7 +94,7 @@ def create_note_service(
     from mem_plugin.engine.models import RetrievalPolicy
     from mem_plugin.engine.services.notes import NoteService
     from mem_plugin.engine.services.retrieval import RetrievalService
-    from mem_plugin.infrastructure.models.clients import EmbeddingClient, RerankClient
+    from mem_plugin.infrastructure.models.clients import RerankClient
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
     from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
@@ -110,19 +120,16 @@ def create_note_service(
         retrieval = RetrievalService(
             uow,
             tracer,
-            embedding=EmbeddingClient(
-                embedding.base_url, embedding.api_key, embedding.model, embedding.dimension
-            )
-            if use_models and embedding.enabled and embedding.api_key
-            else None,
+            embedding=_embedding_client(embedding) if use_models and embedding.configured else None,
             reranker=RerankClient(rerank.provider, rerank.base_url, rerank.api_key, rerank.model)
-            if use_models and policy.rerank_enabled and rerank.api_key
+            if use_models and policy.rerank_enabled and rerank.configured
             else None,
             policy=RetrievalPolicy(
                 policy.candidate_limit,
                 policy.rrf_k,
                 policy.trigram_threshold,
                 policy.rerank_enabled,
+                policy.rerank_max_candidates,
             ),
         )
         yield NoteService(
@@ -164,7 +171,7 @@ def create_worker(
     from mem_plugin.engine.services.embedding import EmbeddingService
     from mem_plugin.engine.services.graph import GraphService
     from mem_plugin.infrastructure.jobs.postgres_outbox import PostgresTaskQueue
-    from mem_plugin.infrastructure.models.clients import ChatClient, EmbeddingClient
+    from mem_plugin.infrastructure.models.clients import ChatClient
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
     from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
@@ -184,7 +191,7 @@ def create_worker(
         raise ConfigurationError("EMBEDDING_ENABLED must be true to start the embedding worker")
     if (
         embedding.enabled
-        and not embedding.api_key
+        and not embedding.configured
         and (task_group == "embedding" or not lifecycle_settings.enabled)
     ):
         raise ConfigurationError("EMBEDDING_API_KEY is required to start the worker")
@@ -213,15 +220,13 @@ def create_worker(
         service = (
             EmbeddingService(
                 uow,
-                EmbeddingClient(
-                    embedding.base_url, embedding.api_key, embedding.model, embedding.dimension
-                ),
+                _embedding_client(embedding),
                 tracer,
                 embedding.model,
                 association_enabled=graph_settings.enabled,
                 consolidation_enabled=consolidation_settings.enabled,
             )
-            if task_group != "maintenance" and embedding.enabled and embedding.api_key
+            if task_group != "maintenance" and embedding.configured
             else None
         )
         graph = (

@@ -326,12 +326,17 @@ class RetrievalPolicy:
     rrf_k: int = 60
     trigram_threshold: float = 0.2
     rerank_enabled: bool = False
+    rerank_max_candidates: int | None = None
 
     def __post_init__(self):
         if (
             not 1 <= self.candidate_limit <= 200
             or self.rrf_k < 1
             or not 0 < self.trigram_threshold <= 1
+            or (
+                self.rerank_max_candidates is not None
+                and not 1 <= self.rerank_max_candidates <= 200
+            )
         ):
             raise InvalidMemoryInput("invalid retrieval budget or threshold")
 

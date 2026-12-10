@@ -19,7 +19,8 @@ from mem_plugin.engine.errors import MemoryStorageError
 
 _MEMORY_APPLICATION_ID = 0x4D454D31
 _TRACE_APPLICATION_ID = 0x4D454D32
-_SCHEMA_VERSION = 1
+_MEMORY_SCHEMA_VERSION = 2
+_TRACE_SCHEMA_VERSION = 1
 
 
 def _timestamp(value):
@@ -129,11 +130,23 @@ def _private_file(path):
         os.close(fd)
 
 
+def _apply_sql(driver, schema_name):
+    sql = Path(__file__).with_name(schema_name).read_text(encoding="utf-8")
+    statement = ""
+    for line in sql.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            driver.execute(statement)
+            statement = ""
+
+
 def _initialize(engine, path, application_id, schema_name):
     _private_file(path)
+    memory = application_id == _MEMORY_APPLICATION_ID
+    target_version = _MEMORY_SCHEMA_VERSION if memory else _TRACE_SCHEMA_VERSION
     with closing(engine.raw_connection()) as connection:
         driver = connection.driver_connection
-        if driver.execute("PRAGMA user_version").fetchone() == (_SCHEMA_VERSION,):
+        if driver.execute("PRAGMA user_version").fetchone() == (target_version,):
             if driver.execute("PRAGMA application_id").fetchone() == (application_id,):
                 return
             raise MemoryStorageError("SQLite database belongs to another application")
@@ -141,23 +154,26 @@ def _initialize(engine, path, application_id, schema_name):
         try:
             version = driver.execute("PRAGMA user_version").fetchone()[0]
             identity = driver.execute("PRAGMA application_id").fetchone()[0]
-            if (version, identity) == (_SCHEMA_VERSION, application_id):
+            if (version, identity) == (target_version, application_id):
                 return
-            if (
+            if memory and (version, identity) == (1, application_id):
+                driver.execute("ALTER TABLE memory_embeddings RENAME TO memory_embeddings_v1")
+                driver.execute("DROP INDEX memory_embeddings_access")
+                _apply_sql(driver, "embedding_schema.sql")
+                driver.execute("INSERT INTO memory_embeddings SELECT * FROM memory_embeddings_v1")
+                driver.execute("DROP TABLE memory_embeddings_v1")
+            elif (
                 version
                 or identity
                 or driver.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
             ):
                 raise MemoryStorageError("SQLite database has an incompatible schema")
-            sql = Path(__file__).with_name(schema_name).read_text(encoding="utf-8")
-            statement = ""
-            for line in sql.splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    driver.execute(statement)
-                    statement = ""
+            else:
+                _apply_sql(driver, schema_name)
+                if memory:
+                    _apply_sql(driver, "embedding_schema.sql")
             driver.execute(f"PRAGMA application_id={application_id}")
-            driver.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+            driver.execute(f"PRAGMA user_version={target_version}")
             driver.commit()
         finally:
             if driver.in_transaction:

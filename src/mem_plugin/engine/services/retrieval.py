@@ -152,10 +152,13 @@ class RetrievalService:
                             span.attributes.update(
                                 provider=self._reranker.provider, model=self._reranker.model
                             )
-                            ranks = self._reranker.rerank(
-                                query, [hit.node.content for hit in hits[:budget]]
+                            cap = min(
+                                len(hits), budget, self._policy.rerank_max_candidates or budget
                             )
-                            if any(not 0 <= index < min(len(hits), budget) for index, _ in ranks):
+                            ranks = self._reranker.rerank(
+                                query, [hit.node.content for hit in hits[:cap]]
+                            )
+                            if any(not 0 <= index < cap for index, _ in ranks):
                                 raise ModelProviderError("invalid rerank indices", retryable=False)
                             indices = [
                                 index for index, _ in sorted(ranks, key=lambda item: -item[1])
@@ -174,7 +177,7 @@ class RetrievalService:
                             hits = reordered + [
                                 hit for i, hit in enumerate(hits) if i not in indices
                             ]
-                            span.attributes["candidate_count"] = min(len(hits), budget)
+                            span.attributes["candidate_count"] = cap
                     except ModelProviderError:
                         reasons.append("rerank_unavailable")
             if hits:

@@ -6,7 +6,7 @@
 
 | mode | 行为 | 外部请求 |
 | --- | --- | --- |
-| hybrid（默认） | FTS/子串/trigram 词法候选 + Query Embedding/pgvector 候选，再 RRF 融合 | 配置 Embedding Key 时调用百炼 |
+| hybrid（默认） | 词法候选与 Query Embedding 余弦召回经 RRF 融合 | 使用配置的百炼或 TEI 后端 |
 | keyword | PostgreSQL FTS、子串与 pg_trgm，或 SQLite 子串与关键词匹配 | 不生成 Query Embedding |
 | literal | 大小写不敏感的精确子串，候选按更新时间倒序 | 不生成 Query Embedding |
 
@@ -24,7 +24,7 @@ flowchart LR
     G --> H[内容、来源、通道、分数、降级原因]
 ```
 
-每个通道候选预算为 `max(limit, RETRIEVAL_CANDIDATE_LIMIT)`，上限 200；结果 limit 为 1～100。RRF 按各通道排名计算 `sum(1 / (k + rank))`，不相加原始相似度。Node ID 去重，同分按 UUID 确定顺序。重排最多处理一个候选预算，未被模型返回的其他候选保留原相对顺序。
+每个通道候选预算为 `max(limit, RETRIEVAL_CANDIDATE_LIMIT)`，上限 200；结果 limit 为 1～100。RRF 按各通道排名计算 `sum(1 / (k + rank))`，不相加原始相似度。Node ID 去重，同分按 UUID 确定顺序。TEI 默认重排融合后的前 8 条，可用 `RETRIEVAL_RERANK_MAX_CANDIDATES` 修改。未被重排的候选保留原相对顺序。
 
 候选在 SQL 内应用 user/namespace/scope 等过滤后才 LIMIT；不会跨用户取 Top-K 再过滤。模型调用不持有数据库事务。模型调用结束后重新检查候选状态和版本，避免已删除、失效或版本变化的旧候选被返回。操作完成后的并发变更仍需调用方按需重新读取。
 
@@ -42,7 +42,7 @@ SQLite 词法检索优先返回完整子串命中，再按查询关键词命中�
 
 ## 降级与观测
 
-缺少 Embedding Key 时，hybrid 返回 `mode=keyword`、`embedding_not_configured`。查询 Embedding 失败返回 `embedding_unavailable`，向量存储失败返回 `vector_unavailable`；原文仍可经关键词检索。可选重排缺少配置或失败分别记录 `rerank_not_configured`、`rerank_unavailable`，保留融合排序。词法存储本身失败明确报错，不伪装为空结果。
+Embedding 关闭或百炼缺少凭证时，hybrid 返回 `mode=keyword`、`embedding_not_configured`。查询 Embedding 失败返回 `embedding_unavailable`，向量存储失败返回 `vector_unavailable`，原文仍可经关键词检索。可选重排缺少配置或失败分别记录 `rerank_not_configured`、`rerank_unavailable`，保留融合排序。词法存储失败时会返回错误。
 
 结果保留 `source_ids`、RRF `score`、`channels`、`channel_scores`。词法通道值为排名，向量通道值为余弦距离，重排值为模型分数；不同通道原值不可直接比较，RRF 分数也不是置信度。literal 未重排时仍以原候选顺序返回。
 

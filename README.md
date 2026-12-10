@@ -65,7 +65,7 @@ L1–L3 为派生记忆，通过相邻层级的 DAG 保留来源；语义关联�
 - Linux 或 WSL，具备 Bash 环境。
 - Python 3.12+ 与 uv。本地 SQLite 需要 Python 内置的 SQLite 3.38 或更新版本。
 - 选择 PostgreSQL 的容器部署时需要 Docker 与 Docker Compose。
-- 用于语义检索的百炼 Embedding 凭证，以及用于关联和层级整合的百炼或 DeepSeek LLM 凭证。
+- 向量检索可连接百炼 Embedding 或本地 TEI。关联与层级整合使用配置中的 LLM。
 
 以下命令均在仓库根目录执行。
 
@@ -99,13 +99,34 @@ uv run --no-sync python scripts/init_env.py
 | `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_MODEL`、`MEM_PLUGIN_OPENAI_API_KEY`、`MEM_PLUGIN_OPENAI_TEMPERATURE` | 在插件自己的 `.env` 中设置记忆模型的接口地址、名称、密钥和温度 |
 | `DEEPSEEK_LLM_BASE_URL`、`DEEPSEEK_LLM_API_KEY`、`DEEPSEEK_LLM_MODEL` | DeepSeek LLM 配置 |
 | `BAILIAN_LLM_BASE_URL`、`BAILIAN_LLM_API_KEY`、`BAILIAN_LLM_MODEL` | 百炼 LLM 配置 |
-| `RETRIEVAL_RERANK_ENABLED` | 可选重排开关；启用时填写独立的 `RERANK_*` 配置 |
+| `RETRIEVAL_RERANK_ENABLED` | 可选重排开关，使用各自后端的独立配置 |
 
-Embedding、LLM 与 Rerank 分别管理凭证。模型思考模式、超时和处理预算等参数见 `.env.example`。当前向量 Schema 固定为 `qwen3.7-text-embedding-flash`、1024 维；更换向量空间需要配套迁移与重新向量化。
+Embedding、LLM 与 Rerank 分别管理凭证。模型思考模式、超时和处理预算等参数见 `.env.example`。
 
 关闭 Embedding 后，已有记忆及索引会保留。记忆仍可按关键词或 ID 读取，重排由自己的开关控制。新记忆无需排队生成向量。
 
 `.env`、`data/` 和 `dev/` 仅保留在本地，不纳入版本控制。
+
+#### 可选本地 TEI
+
+在 `.env` 选择需要启用的后端。Embedding 和重排可以独立切换。
+
+```dotenv
+EMBEDDING_ENABLED=true
+EMBEDDING_PROVIDER=tei
+RERANK_PROVIDER=tei
+RETRIEVAL_RERANK_ENABLED=true
+```
+
+样例中的 `TEI_EMBEDDING_*` 指向 `http://127.0.0.1:18081/v1`，模型为 `BAAI/bge-small-zh-v1.5`，维度为 512。客户端调用 `/v1/embeddings`，服务若返回模型名，该名称须与配置一致。`TEI_RERANK_*` 指向 `http://127.0.0.1:18082`，其 `/rerank` 服务应加载 `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`。启用认证时，在各自的 `*_API_KEY` 中填写本地 Bearer Token。TEI 默认重排融合召回的前 8 条，可用 `RETRIEVAL_RERANK_MAX_CANDIDATES` 修改。
+
+切换后端时先停止使用旧配置的服务进程。PostgreSQL 执行 `uv run --no-sync alembic upgrade head`。SQLite 在启动时升级本地结构。按同一模型和维度重新启动 API 和所有 Worker，再为需要继续向量检索的笔记排队重算。旧向量保存在原模型空间，笔记仍可通过词法检索找到。
+
+```bash
+uv run --no-sync mem-plugin reembed --namespace default --limit 100
+```
+
+每次默认最多排队 100 条。已有新向量或已排队的笔记会跳过，Worker 在后台处理其余任务。将 `default` 换成实际数据库中的命名空间。
 
 ### 3. 启动服务
 
