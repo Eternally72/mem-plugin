@@ -1,13 +1,12 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
 
-from mem_plugin.engine.models import AccessContext
+from mem_plugin.engine.models import AccessContext, RecallResult
 from mem_plugin.interfaces.http.app import create_app
 from mem_plugin.interfaces.mcp.auth import SharedTokenVerifier
 from mem_plugin.interfaces.mcp.context import ToolIdentity
@@ -40,7 +39,7 @@ def test_same_mcp_endpoint_binds_tool_calls_to_each_bearer():
         "second": {"label": "test-b", "namespace": "scope-b", "expires_at": expires},
     }
     memory = Mock()
-    memory.recall.return_value = SimpleNamespace(mode="keyword", degraded_reasons=(), hits=())
+    memory.recall.return_value = RecallResult(hits=(), mode="keyword")
     identity = ToolIdentity(AccessContext("owner", "local"), frozenset({"default"}))
     app = create_app(
         memory,

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID, uuid4
 
 from mem_plugin.engine.errors import InvalidMemoryInput
@@ -273,7 +274,7 @@ class SearchFilters:
     memory_type: str | None = None
     occurred_after: datetime | None = None
     occurred_before: datetime | None = None
-    as_of: datetime = field(default_factory=lambda: datetime.now(UTC))
+    as_of: datetime | Literal["now"] = "now"
     attributes: dict[str, object] = field(default_factory=dict)
     domain_payload: dict[str, object] = field(default_factory=dict)
 
@@ -294,7 +295,11 @@ class SearchFilters:
         for value in (self.domain, self.memory_type):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise InvalidMemoryInput("text filters must not be blank")
-        for value in (self.occurred_after, self.occurred_before, self.as_of):
+        for value in (
+            self.occurred_after,
+            self.occurred_before,
+            None if self.as_of == "now" else self.as_of,
+        ):
             if value is not None and (not isinstance(value, datetime) or value.utcoffset() is None):
                 raise InvalidMemoryInput("filter timestamps require a timezone")
         if (
@@ -311,6 +316,16 @@ class SearchHit:
     score: float
     channels: tuple[str, ...]
     channel_scores: dict[str, float] = field(default_factory=dict)
+    path: tuple[UUID, ...] = ()
+    path_relations: tuple[str, ...] = ()
+    review_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceGroup:
+    level: int
+    label: str
+    source_ids: tuple[UUID, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,6 +333,7 @@ class RecallResult:
     hits: tuple[SearchHit, ...]
     mode: str
     degraded_reasons: tuple[str, ...] = ()
+    group: EvidenceGroup | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,12 +342,19 @@ class RetrievalPolicy:
     rrf_k: int = 60
     trigram_threshold: float = 0.2
     rerank_enabled: bool = False
+    rerank_max_candidates: int | None = None
+    graph_enabled: bool = False
+    lifecycle_ranking: bool = True
 
     def __post_init__(self):
         if (
             not 1 <= self.candidate_limit <= 200
             or self.rrf_k < 1
             or not 0 < self.trigram_threshold <= 1
+            or (
+                self.rerank_max_candidates is not None
+                and not 1 <= self.rerank_max_candidates <= 200
+            )
         ):
             raise InvalidMemoryInput("invalid retrieval budget or threshold")
 

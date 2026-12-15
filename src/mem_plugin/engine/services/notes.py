@@ -27,6 +27,7 @@ from mem_plugin.engine.models import (
 from mem_plugin.engine.policies import note_text, structured_fields
 from mem_plugin.engine.ports import UnitOfWork, UnitOfWorkFactory
 from mem_plugin.engine.services.derived import can_derive, persist_derived
+from mem_plugin.engine.services.evidence import current_sources
 from mem_plugin.engine.services.forget import forget_in_transaction
 from mem_plugin.engine.services.graph import refresh_contexts
 from mem_plugin.engine.services.retrieval import RetrievalService
@@ -116,6 +117,7 @@ class NoteService:
         valid_from: datetime | None = None,
         valid_until: datetime | None = None,
         expires_at: datetime | None = None,
+        related_ids: list[UUID | str] | None = None,
     ) -> MemoryNode:
         with self._tracer.span(
             "record", access.user_id, access.namespace, access.agent_id
@@ -137,6 +139,13 @@ class NoteService:
                 "domain": domain,
                 "memory_type": memory_type,
             }
+            if related_ids is not None and (
+                not isinstance(related_ids, list) or len(related_ids) > 8
+            ):
+                raise InvalidMemoryInput("related_ids must contain at most 8 memory IDs")
+            targets = sorted({_identifier(value) for value in related_ids or []})
+            if targets:
+                payload["related_ids"] = [str(value) for value in targets]
             extra = {
                 "attributes": structured_fields(attributes),
                 "domain_payload": structured_fields(domain_payload),
@@ -172,10 +181,17 @@ class NoteService:
                 **dates,
             )
             with self._uow(access) as uow:
+                if targets:
+                    uow.graph.lock_scope()
                 saved = uow.nodes.insert(node)
                 if saved.request_hash != digest:
                     raise MemoryConflict("idempotency key was used for different input")
                 if saved.id == node.id:
+                    for target_id in targets:
+                        target = _get(uow, target_id)
+                        if target.level or target.lifecycle_status != "active":
+                            raise InvalidMemoryInput("related_ids require active atomic memories")
+                        uow.graph.semantic(saved, target, "related_event")
                     self._effects(uow, saved, trace, "created")
                 uow.commit()
                 return saved
@@ -183,7 +199,16 @@ class NoteService:
     def get(self, access: AccessContext, node_id: UUID | str) -> MemoryNode:
         with self._tracer.span("get", access.user_id, access.namespace, access.agent_id):
             with self._uow(access) as uow:
-                return _get(uow, node_id)
+                node = _get(uow, node_id)
+                if node.level == 3:
+                    now = datetime.now(UTC)
+                    if not uow.nodes.eligible(
+                        (node.id,), SearchFilters(as_of=now)
+                    ) or not current_sources(uow, [node], now):
+                        raise MemoryAccessDenied(
+                            "profile requires current evidence and local approval"
+                        )
+                return node
 
     def search(self, access: AccessContext, query: str, limit: int = 20) -> list[MemoryNode]:
         with self._tracer.span("search", access.user_id, access.namespace, access.agent_id):
@@ -192,7 +217,10 @@ class NoteService:
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
                 raise InvalidMemoryInput("limit must be 1..100")
             with self._uow(access) as uow:
-                return uow.nodes.search(query.strip(), limit)
+                now = datetime.now(UTC)
+                nodes = uow.nodes.search(query.strip(), limit, SearchFilters(as_of=now))
+                sources = current_sources(uow, nodes, now)
+                return [n for n in nodes if not n.level or n.id in sources]
 
     def recall(
         self,
@@ -220,6 +248,10 @@ class NoteService:
             raise ArchiveError("archive storage is not configured")
         return self._lifecycle.restore(access, node_id)
 
+    def pending_profiles(self, access: AccessContext) -> list[MemoryNode]:
+        with self._uow(access) as uow:
+            return uow.nodes.pending_profiles()
+
     def feedback(
         self,
         access: AccessContext,
@@ -227,6 +259,8 @@ class NoteService:
         action: str,
         content: str | None = None,
         idempotency_key: str | None = None,
+        *,
+        expected_version: int | None = None,
     ) -> FeedbackResult:
         with self._tracer.span(
             "feedback", access.user_id, access.namespace, access.agent_id
@@ -246,6 +280,31 @@ class NoteService:
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
                 old = _get(uow, node_id, lock=True)
+                if expected_version is not None and (
+                    old.level != 3
+                    or type(expected_version) is not int
+                    or old.version != expected_version
+                ):
+                    raise MemoryConflict("profile version changed")
+                if old.level == 3:
+                    if expected_version is None:
+                        raise MemoryAccessDenied(
+                            "review inferred profiles locally with profile-review"
+                        )
+                    if (
+                        old.lifecycle_status != "active"
+                        or old.is_dirty
+                        or (
+                            old.last_confirmed_at
+                            and old.last_confirmed_at >= old.updated_at
+                            and not old.needs_review
+                        )
+                    ):
+                        raise MemoryConflict("profile is no longer pending")
+                    if action == "confirm" and not current_sources(uow, [old], datetime.now(UTC)):
+                        raise MemoryConflict("profile needs two independent, current sources")
+                    if action == "reject":
+                        uow.consolidation.suppress(old.id)
                 replacement = None
                 if action == "confirm":
                     uow.nodes.confirm(old.id)
@@ -268,6 +327,12 @@ class NoteService:
                             scope=old.scope,
                             domain=old.domain,
                             memory_type=old.memory_type,
+                            source_ref=old.source_ref,
+                            attributes={
+                                key: old.attributes[key]
+                                for key in ("aliases", "topics")
+                                if key in old.attributes
+                            },
                             content=content.strip(),
                             idempotency_key=idempotency_key,
                             request_hash=digest,

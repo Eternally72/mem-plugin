@@ -1,4 +1,4 @@
-"""Small JSON HTTP adapters for Bailian and DeepSeek, with no provider SDK dependency."""
+"""Small JSON HTTP adapters with no provider SDK dependency."""
 
 import json
 import math
@@ -10,17 +10,20 @@ from urllib.request import Request, urlopen
 from mem_plugin.engine.errors import InvalidMemoryInput, ModelProviderError
 from mem_plugin.engine.models import ChatResult, EmbeddingResult
 
-JsonTransport = Callable[[str, str, dict[str, object]], dict]
+JsonTransport = Callable[[str, str, dict[str, object]], dict | list]
 
 
 def request_json(
     url: str, api_key: str, payload: dict[str, object], *, timeout: float = 30
-) -> dict:
+) -> dict | list:
+    headers = {"Content-Type": "application/json"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key}"
     request = Request(
         url,
         data=json.dumps(payload).encode(),
         method="POST",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers=headers,
     )
     try:
         with urlopen(request, timeout=timeout) as response:
@@ -45,7 +48,7 @@ def request_json(
         raise ModelProviderError("model connection failed", failure_kind="connection") from None
     except ValueError:
         raise ModelProviderError("model returned invalid JSON") from None
-    if not isinstance(value, dict):
+    if not isinstance(value, (dict, list)):
         raise ModelProviderError("model service returned an invalid response")
     return value
 
@@ -70,7 +73,7 @@ class _Client:
         )
 
     def _ready(self):
-        if not self._api_key.strip() or not self.model.strip():
+        if not self.model.strip() or (self.provider != "tei" and not self._api_key.strip()):
             raise ModelProviderError(
                 f"{self.provider}: model name and API key must be configured", retryable=False
             )
@@ -167,21 +170,32 @@ class EmbeddingClient(_Client):
         model: str,
         dimension: int,
         transport: JsonTransport = request_json,
+        *,
+        provider: str = "bailian",
     ):
-        super().__init__("bailian", base_url, api_key, model, transport)
+        super().__init__(provider, base_url, api_key, model, transport)
         self.dimension = dimension
 
     def embed(self, text: str) -> EmbeddingResult:
         self._ready()
         if not isinstance(text, str) or not text.strip():
             raise InvalidMemoryInput("embedding text must not be blank")
+        payload = {"model": self.model, "input": [text]}
+        if self.provider != "tei":
+            payload["dimensions"] = self.dimension
         response = self._transport(
             self.base_url + "/embeddings",
             self._api_key,
-            {"model": self.model, "input": [text], "dimensions": self.dimension},
+            payload,
         )
         try:
             raw = response["data"][0]["embedding"]
+            if self.provider == "tei" and response.get("model", self.model) != self.model:
+                raise ModelProviderError(
+                    "TEI served model does not match the configured embedding space",
+                    retryable=False,
+                    failure_kind="embedding_model",
+                )
             if not isinstance(raw, list) or len(raw) != self.dimension:
                 raise ValueError
             if any(
@@ -195,12 +209,12 @@ class EmbeddingClient(_Client):
             if not isinstance(usage, dict):
                 raise ValueError
             return EmbeddingResult(
-                "bailian",
+                self.provider,
                 self.model,
                 vector=tuple(float(x) for x in raw),
                 input_tokens=usage.get("prompt_tokens", usage.get("total_tokens")),
             )
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             raise ModelProviderError(
                 "invalid embedding response or vector dimension", retryable=False
             ) from None
@@ -215,18 +229,26 @@ class RerankClient(_Client):
             or any(not isinstance(doc, str) or not doc.strip() for doc in documents)
         ):
             raise InvalidMemoryInput("rerank requires a query and nonempty documents")
-        response = self._transport(
-            self.base_url + "/services/rerank/text-rerank/text-rerank",
-            self._api_key,
-            {
+        if self.provider == "tei":
+            endpoint = "/rerank"
+            payload = {"query": query, "texts": documents}
+        else:
+            endpoint = "/services/rerank/text-rerank/text-rerank"
+            payload = {
                 "model": self.model,
                 "input": {"query": query, "documents": documents},
                 "parameters": {"return_documents": False},
-            },
-        )
+            }
+        response = self._transport(self.base_url + endpoint, self._api_key, payload)
         try:
-            results = response["output"]["results"]
-            ranks = [(item["index"], item["relevance_score"]) for item in results]
+            results, score = (
+                (response, "score")
+                if self.provider == "tei"
+                else (response["output"]["results"], "relevance_score")
+            )
+            if not isinstance(results, list):
+                raise ValueError
+            ranks = [(item["index"], item[score]) for item in results]
             if any(
                 isinstance(i, bool)
                 or not isinstance(i, int)
@@ -238,5 +260,5 @@ class RerankClient(_Client):
             ) or len({i for i, _ in ranks}) != len(ranks):
                 raise ValueError
             return ranks
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise ModelProviderError("invalid rerank response") from None

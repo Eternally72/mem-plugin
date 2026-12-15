@@ -39,7 +39,9 @@ class PostgresUnitOfWork:
             if hasattr(self, "connection"):
                 self.connection.close()
             raise MemoryStorageError("unable to begin memory transaction") from exc
-        self.nodes = NodeRepository(self.connection, self.access)
+        self.nodes = NodeRepository(
+            self.connection, self.access, self.embedding_model, self.embedding_dimension
+        )
         self.lifecycle = LifecycleRepository(self.connection, self.access, self.nodes)
         self.consolidation = ConsolidationRepository(self.connection, self.access)
         self.graph = GraphRepository(self.connection, self.access, self.nodes)

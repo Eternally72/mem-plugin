@@ -13,6 +13,8 @@ from mem_plugin.infrastructure.persistence.sql import add_interval, array_rows
 from mem_plugin.observability.context import current_trace
 from mem_plugin.observability.models import TraceContext
 
+EXCLUDED_TEST_NAMESPACE_PREFIX = "test_run_"
+
 
 class OutboxRepository:
     def __init__(
@@ -21,9 +23,9 @@ class OutboxRepository:
         self.connection, self.access = connection, access
         self.embedding_enabled = embedding_enabled
 
-    def append(self, task: MemoryTask) -> None:
+    def append(self, task: MemoryTask) -> bool:
         if not self.embedding_enabled and task.event_type == "embedding.requested":
-            return
+            return False
         trace = current_trace.get()
         if task.event_type == "consolidation.refresh":
             self.connection.execute(
@@ -48,7 +50,7 @@ class OutboxRepository:
             DO NOTHING""").bindparams(
             bindparam("payload", type_=JSONB), bindparam("domains", type_=JSONB)
         )
-        self.connection.execute(
+        result = self.connection.execute(
             statement,
             {
                 "id": task.id,
@@ -70,6 +72,7 @@ class OutboxRepository:
                 "correlation": trace.correlation_id if trace else task.trace_id,
             },
         )
+        return result.rowcount == 1
 
     def _lease(self, task: ClaimedTask) -> dict[str, object]:
         return {
@@ -173,7 +176,7 @@ class PostgresTaskQueue:
                     text(f"""WITH candidate AS (
                 SELECT id FROM outbox_events WHERE event_type IN ({event_types_sql})
                 AND (:all_scopes OR (user_id=:user AND namespace=:ns AND agent_id=:agent))
-                AND (NOT :exclude_test OR substr(namespace,1,9)<>'test_run_') AND (
+                AND (NOT :exclude_test OR substr(namespace,1,:prefix_length)<>:prefix) AND (
                     (status='pending' AND available_at<=clock_timestamp()) OR
                     (status='running' AND locked_until<=clock_timestamp()))
                 ORDER BY available_at,created_at,id {lock} LIMIT 1)
@@ -191,6 +194,8 @@ class PostgresTaskQueue:
                         "ns": self.access.namespace if self.access else "",
                         "agent": self.access.agent_id if self.access else "",
                         "exclude_test": self.exclude_test_runs,
+                        "prefix_length": len(EXCLUDED_TEST_NAMESPACE_PREFIX),
+                        "prefix": EXCLUDED_TEST_NAMESPACE_PREFIX,
                     },
                 )
                 .mappings()

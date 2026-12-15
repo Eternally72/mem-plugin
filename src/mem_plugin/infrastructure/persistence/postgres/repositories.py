@@ -17,7 +17,13 @@ from mem_plugin.engine.models import (
     SemanticRelation,
 )
 from mem_plugin.infrastructure.persistence.sql import array_rows, content_hash
-from mem_plugin.infrastructure.search.postgres_search import bind_filters, filter_sql, lexical_rows
+from mem_plugin.infrastructure.search.lexical import normalize
+from mem_plugin.infrastructure.search.postgres_search import (
+    alias_rows,
+    bind_filters,
+    filter_sql,
+    lexical_rows,
+)
 
 
 def parameters(access: AccessContext) -> dict[str, object]:
@@ -44,12 +50,19 @@ def _node(row) -> MemoryNode:
 
 
 class NodeRepository:
-    def __init__(self, connection: Connection, access: AccessContext):
+    def __init__(
+        self,
+        connection: Connection,
+        access: AccessContext,
+        embedding_model: str = "qwen3.7-text-embedding-flash",
+        embedding_dimension: int = 1024,
+    ):
         self.connection = connection
         self.access = access
         self.sqlite = connection.dialect.name == "sqlite"
         self.visible = visibility(connection)
         self.ids_sql = array_rows("ids", "uuid", self.sqlite)
+        self.embedding_model, self.embedding_dimension = embedding_model, embedding_dimension
 
     def ids(self, limit: int) -> tuple[UUID, ...]:
         return tuple(
@@ -120,11 +133,14 @@ class NodeRepository:
         result = self.connection.execute(
             text(f"""UPDATE memory_nodes SET content=:content,
             version=:new_version, updated_at=:updated_at,is_dirty=false,
+            last_confirmed_at=NULL,
             confidence=:confidence,lifecycle_status=:lifecycle,
             consolidation_hash=:fingerprint,
             embedding_status=CASE WHEN EXISTS(SELECT 1 FROM memory_embeddings e
                 WHERE e.node_id=memory_nodes.id AND e.user_id=memory_nodes.user_id
                 AND e.namespace=memory_nodes.namespace
+                AND e.embedding_model=:embedding_model
+                AND e.embedding_dimension=:embedding_dimension
                 AND e.content_hash={fingerprint})
                 THEN 'ready' ELSE 'pending' END
             WHERE {self.visible} AND id=:id AND version=:expected_version AND level>0"""),
@@ -138,6 +154,8 @@ class NodeRepository:
                 "confidence": node.confidence,
                 "lifecycle": node.lifecycle_status,
                 "fingerprint": node.consolidation_hash,
+                "embedding_model": self.embedding_model,
+                "embedding_dimension": self.embedding_dimension,
             },
         )
         if result.rowcount != 1:
@@ -172,6 +190,16 @@ class NodeRepository:
                 values,
             ),
             {**parameters(self.access), **values, "query": query, "limit": limit},
+        ).mappings()
+        return [_node(row) for row in rows]
+
+    def pending_profiles(self):
+        rows = self.connection.execute(
+            text(f"""SELECT * FROM memory_nodes WHERE {self.visible}
+            AND lifecycle_status='active' AND NOT is_dirty AND level=3
+            AND (last_confirmed_at IS NULL OR last_confirmed_at<updated_at OR needs_review)
+            ORDER BY updated_at DESC,id LIMIT 100"""),
+            parameters(self.access),
         ).mappings()
         return [_node(row) for row in rows]
 
@@ -226,18 +254,45 @@ class NodeRepository:
     def lexical(
         self, query: str, limit: int, filters: SearchFilters, threshold: float
     ) -> list[MemoryNode]:
-        return [
-            _node(row)
-            for row in lexical_rows(
-                self.connection,
-                parameters(self.access),
-                self.visible,
-                query,
-                limit,
-                filters,
-                threshold,
-            )
-        ]
+        args = (self.connection, parameters(self.access), self.visible, query, limit, filters)
+        rows = alias_rows(*args)
+        rows.extend(lexical_rows(*args, threshold))
+        return list({row["id"]: _node(row) for row in rows}.values())[:limit]
+
+    def labelled(self, query, limit, filters):
+        predicate, values = filter_sql(filters, sqlite=self.sqlite)
+        if self.sqlite:
+            domain = "normalize_label(domain)"
+            topics = """SELECT n.id,normalize_label(t.value) AS label FROM visible n
+                JOIN json_each(n.attributes,'$.topics') t
+                WHERE json_type(n.attributes,'$.topics')='array' AND t.type='text'"""
+            contains = "instr(:query,label)>0"
+        else:
+            domain = "lower(normalize(btrim(domain),NFKC))"
+            topics = """SELECT n.id,lower(normalize(btrim(t.value),NFKC)) AS label FROM visible n
+                CROSS JOIN LATERAL jsonb_array_elements_text(CASE
+                WHEN jsonb_typeof(n.attributes->'topics')='array' THEN n.attributes->'topics'
+                ELSE '[]'::jsonb END) AS t(value)"""
+            contains = "strpos(:query,label)>0"
+        statement = text(f"""WITH visible AS (
+            SELECT id,domain,attributes FROM memory_nodes
+            WHERE {self.visible} AND {predicate} AND level=0),
+        topics AS ({topics}),
+        labels AS (SELECT id,2 AS tier,{domain} AS label FROM visible
+            UNION SELECT id,1 AS tier,label FROM topics)
+        SELECT l.tier,l.label,n.* FROM labels l JOIN memory_nodes n ON n.id=l.id
+        WHERE length(label) BETWEEN 2 AND 100 AND (tier<>2 OR label<>'general') AND {contains}
+        ORDER BY tier DESC,length(label) DESC,label,n.updated_at DESC,n.id LIMIT :limit""")
+        rows = self.connection.execute(
+            bind_filters(statement, values),
+            {**parameters(self.access), **values, "query": normalize(query), "limit": limit},
+        ).mappings()
+        result = []
+        for row in rows:
+            data = dict(row)
+            tier, label = data.pop("tier"), data.pop("label")
+            result.append((tier, label, _node(data)))
+        return result
 
     def eligible(self, node_ids: tuple[UUID, ...], filters: SearchFilters) -> list[MemoryNode]:
         predicate, values = filter_sql(filters, sqlite=self.sqlite)
@@ -357,6 +412,47 @@ class GraphRepository:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
             {"key": json.dumps([self.access.user_id, self.access.namespace])},
         )
+
+    def neighbors(self, frontier: tuple[UUID, ...], filters: SearchFilters):
+        predicate, values = filter_sql(filters, sqlite=self.sqlite)
+        # Only symmetric relations can be followed backwards. Apply the same
+        # visibility and filter predicates to both endpoints before the per-source cap.
+        statement = text(f"""WITH visible AS (
+            SELECT * FROM memory_nodes WHERE {self.visible} AND {predicate} AND level=0),
+        links AS (
+            SELECT source_id AS src,target_id AS dst,relation_type,confidence
+            FROM memory_semantic_edges WHERE user_id=:user_id AND namespace=:namespace
+                AND source_id IN ({self.nodes.ids_sql})
+                AND relation_type IN ('semantic','related_event','same_entity','causal','temporal')
+            UNION ALL
+            SELECT target_id,source_id,relation_type,confidence
+            FROM memory_semantic_edges WHERE user_id=:user_id AND namespace=:namespace
+                AND target_id IN ({self.nodes.ids_sql})
+                AND relation_type IN ('semantic','related_event','same_entity')),
+        weighted AS (
+            SELECT src,dst,relation_type,COALESCE(links.confidence,1.0) *
+                CASE relation_type WHEN 'same_entity' THEN 0.25 WHEN 'semantic' THEN 0.5
+                ELSE 1.0 END AS weight FROM links
+            JOIN visible s ON src=s.id JOIN visible t ON dst=t.id WHERE src<>dst),
+        best AS (
+            SELECT *, row_number() OVER(
+                PARTITION BY src,dst ORDER BY weight DESC,relation_type) AS choice
+            FROM weighted WHERE weight>0),
+        ranked AS (
+            SELECT *,row_number() OVER(PARTITION BY src ORDER BY weight DESC,dst) AS position
+            FROM best WHERE choice=1)
+        SELECT r.src,r.relation_type,r.weight,n.* FROM ranked r JOIN memory_nodes n ON n.id=r.dst
+        WHERE r.position<=5 ORDER BY r.src,r.position""")
+        rows = self.connection.execute(
+            bind_filters(statement, values),
+            {**parameters(self.access), **values, "ids": list(frontier)},
+        ).mappings()
+        result = []
+        for row in rows:
+            data = dict(row)
+            src, relation, weight = data.pop("src"), data.pop("relation_type"), data.pop("weight")
+            result.append((src, _node(data), relation, float(weight)))
+        return result
 
     def parents(self, node_id: UUID) -> list[MemoryNode]:
         rows = self.connection.execute(
@@ -570,6 +666,32 @@ class VersionRepository:
             row["confidence"],
             row["conflict_resolution"],
         )
+
+    def current_evidence(self, ids, at):
+        """Reject the whole conclusion when any path contains a hidden or outdated version."""
+        rows = self.connection.execute(
+            text(f"""WITH RECURSIVE snapshot(root,id,version) AS (
+            SELECT id,id,version FROM memory_nodes WHERE {self.visible}
+                AND id IN ({self.nodes.ids_sql}) AND level>0
+            UNION SELECT p.root,s.source_id,s.source_version FROM memory_version_sources s
+            JOIN snapshot p ON s.node_id=p.id AND s.version=p.version
+            WHERE s.user_id=:user_id AND s.namespace=:namespace),
+        eligible AS (SELECT id,version FROM memory_nodes WHERE {self.visible}
+            AND lifecycle_status='active' AND (level=0 OR NOT is_dirty)
+            AND (valid_from IS NULL OR valid_from<=:at)
+            AND (valid_until IS NULL OR valid_until>:at)),
+        invalid AS (SELECT p.root FROM snapshot p LEFT JOIN eligible v
+                    ON v.id=p.id AND v.version=p.version WHERE v.id IS NULL)
+        SELECT p.root,n.* FROM snapshot p JOIN memory_nodes n ON p.id=n.id
+            WHERE n.level=0 AND p.root NOT IN (SELECT root FROM invalid) ORDER BY n.id"""),
+            {**parameters(self.access), "ids": list(ids), "at": at},
+        ).mappings()
+        result = {}
+        for row in rows:
+            data = dict(row)
+            root = UUID(str(data.pop("root")))
+            result.setdefault(root, []).append(_node(data))
+        return result
 
     def evidence(self, node_id: UUID, version: int) -> tuple[MemoryNode, ...]:
         if self.nodes.get(node_id) is None:

@@ -16,10 +16,12 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 
 from mem_plugin.engine.errors import MemoryStorageError
+from mem_plugin.infrastructure.search.lexical import normalize, terms
 
 _MEMORY_APPLICATION_ID = 0x4D454D31
 _TRACE_APPLICATION_ID = 0x4D454D32
-_SCHEMA_VERSION = 1
+_MEMORY_SCHEMA_VERSION = 3
+_TRACE_SCHEMA_VERSION = 1
 
 
 def _timestamp(value):
@@ -83,6 +85,10 @@ def _engine(path):
         connection.create_function("now", 0, _now)
         connection.create_function("clock_timestamp", 0, _now)
         connection.create_function("add_seconds", 2, _add_seconds, deterministic=True)
+        connection.create_function("normalize_label", 1, normalize, deterministic=True)
+        connection.create_function(
+            "memory_terms", 1, lambda s: " ".join(terms(s)), deterministic=True
+        )
         connection.create_function("casefold", 1, str.casefold, deterministic=True)
         connection.create_function(
             "json_contains",
@@ -129,35 +135,64 @@ def _private_file(path):
         os.close(fd)
 
 
+def _apply_sql(driver, schema_name):
+    sql = Path(__file__).with_name(schema_name).read_text(encoding="utf-8")
+    statement = ""
+    for line in sql.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            driver.execute(statement)
+            statement = ""
+
+
+def _needs_index(driver):
+    supported = driver.execute("SELECT 1 FROM pragma_module_list WHERE name='fts5'").fetchone()
+    installed = driver.execute("SELECT 1 FROM sqlite_schema WHERE name='memory_fts'").fetchone()
+    if installed and not supported:
+        raise MemoryStorageError("this database requires SQLite with FTS5 enabled")
+    return bool(supported and not installed)
+
+
 def _initialize(engine, path, application_id, schema_name):
     _private_file(path)
+    memory = application_id == _MEMORY_APPLICATION_ID
+    target_version = _MEMORY_SCHEMA_VERSION if memory else _TRACE_SCHEMA_VERSION
     with closing(engine.raw_connection()) as connection:
         driver = connection.driver_connection
-        if driver.execute("PRAGMA user_version").fetchone() == (_SCHEMA_VERSION,):
-            if driver.execute("PRAGMA application_id").fetchone() == (application_id,):
+        if driver.execute("PRAGMA user_version").fetchone() == (target_version,):
+            if driver.execute("PRAGMA application_id").fetchone() != (application_id,):
+                raise MemoryStorageError("SQLite database belongs to another application")
+            if not memory or not _needs_index(driver):
                 return
-            raise MemoryStorageError("SQLite database belongs to another application")
         driver.execute("BEGIN IMMEDIATE")
         try:
             version = driver.execute("PRAGMA user_version").fetchone()[0]
             identity = driver.execute("PRAGMA application_id").fetchone()[0]
-            if (version, identity) == (_SCHEMA_VERSION, application_id):
-                return
-            if (
+            if (version, identity) == (target_version, application_id):
+                if not memory or not _needs_index(driver):
+                    return
+            elif memory and (version, identity) == (1, application_id):
+                driver.execute("ALTER TABLE memory_embeddings RENAME TO memory_embeddings_v1")
+                driver.execute("DROP INDEX memory_embeddings_access")
+                _apply_sql(driver, "embedding_schema.sql")
+                driver.execute("INSERT INTO memory_embeddings SELECT * FROM memory_embeddings_v1")
+                driver.execute("DROP TABLE memory_embeddings_v1")
+            elif memory and (version, identity) == (2, application_id):
+                pass  # Existing embedding schema.
+            elif (
                 version
                 or identity
                 or driver.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
             ):
                 raise MemoryStorageError("SQLite database has an incompatible schema")
-            sql = Path(__file__).with_name(schema_name).read_text(encoding="utf-8")
-            statement = ""
-            for line in sql.splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    driver.execute(statement)
-                    statement = ""
+            else:
+                _apply_sql(driver, schema_name)
+                if memory:
+                    _apply_sql(driver, "embedding_schema.sql")
+            if memory and _needs_index(driver):
+                _apply_sql(driver, "lexical_schema.sql")
             driver.execute(f"PRAGMA application_id={application_id}")
-            driver.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+            driver.execute(f"PRAGMA user_version={target_version}")
             driver.commit()
         finally:
             if driver.in_transaction:

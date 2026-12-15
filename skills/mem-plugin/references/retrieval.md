@@ -14,4 +14,6 @@ context 是带来源 ID 和方向的自动关系标注，context_revision 与原
 
 派生结果的 source_ids 是直接下层来源，atomic_source_ids 是按生成时版本追踪的唯一 L0 原始证据。需要核实摘要、时间或冲突时读取相关原始 Note，不把同一事实经多个主题出现当作多份证据。conflict_resolution 是该版本的模型处理说明，不能独立证明冲突已被事实消除。证据不足时可能没有更高层记忆，不要求为了填满 L3 再次保存或制造事实。
 
+遇到 `review_reasons` 时先核对事实。`group.source_ids` 指向本次结果中的原始证据，`path` 与 `path_relations` 解释图扩展的来源。不要把同一证据重复计数。推断画像由用户在本地审核，当前要求和用户手写偏好优先。
+
 FastMCP Client 使用 structured_content；设置 raise_on_error=False 时先检查 is_error。

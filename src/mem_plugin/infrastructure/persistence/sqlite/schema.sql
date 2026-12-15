@@ -155,18 +155,6 @@ CREATE TABLE memory_version_sources (
     FOREIGN KEY (user_id,namespace,source_id) REFERENCES memory_nodes(user_id,namespace,id)
 );
 
-CREATE TABLE memory_embeddings (
-    user_id TEXT NOT NULL, namespace TEXT NOT NULL, node_id MEM_UUID_TEXT NOT NULL PRIMARY KEY,
-    node_version INTEGER NOT NULL CHECK (node_version>0),
-    embedding_model TEXT NOT NULL CHECK (embedding_model='qwen3.7-text-embedding-flash'),
-    embedding_dimension INTEGER NOT NULL CHECK (embedding_dimension=1024),
-    content_hash TEXT NOT NULL, embedding TEXT NOT NULL,
-    updated_at MEM_TIMESTAMP_TEXT NOT NULL DEFAULT (now()),
-    FOREIGN KEY (user_id,namespace,node_id) REFERENCES memory_nodes(user_id,namespace,id)
-);
-
-CREATE INDEX memory_embeddings_access ON memory_embeddings(user_id,namespace);
-
 CREATE INDEX memory_semantic_target ON memory_semantic_edges(user_id,namespace,target_id);
 
 CREATE INDEX memory_dirty_scan ON memory_nodes(user_id,namespace,level,is_dirty);

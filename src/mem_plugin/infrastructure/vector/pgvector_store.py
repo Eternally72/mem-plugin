@@ -31,6 +31,7 @@ class VectorRepository:
         self.connection, self.access, self.nodes = connection, access, nodes
         self.model, self.dimension = model, dimension
         self.sqlite = connection.dialect.name == "sqlite"
+        self.column = "embedding_512" if not self.sqlite and dimension == 512 else "embedding"
 
     def _embedding_parameter(self, statement, values):
         if self.sqlite:
@@ -63,11 +64,13 @@ class VectorRepository:
             or hashlib.sha256(node.content.encode()).hexdigest() != content_hash
         ):
             raise MemoryConflict("embedding input is stale")
-        statement = text("""INSERT INTO memory_embeddings
-            (user_id,namespace,node_id,node_version,embedding_model,embedding_dimension,content_hash,embedding)
+        statement = text(f"""INSERT INTO memory_embeddings
+            (user_id,namespace,node_id,node_version,embedding_model,embedding_dimension,
+             content_hash,{self.column})
             VALUES (:user_id,:namespace,:id,:version,:model,:dimension,:hash,:embedding)
-            ON CONFLICT (node_id) DO UPDATE SET node_version=EXCLUDED.node_version,
-            content_hash=EXCLUDED.content_hash,embedding=EXCLUDED.embedding,updated_at=now()""")
+            ON CONFLICT (node_id,embedding_model,embedding_dimension) DO UPDATE SET
+            node_version=EXCLUDED.node_version,content_hash=EXCLUDED.content_hash,
+            {self.column}=EXCLUDED.{self.column},updated_at=now()""")
         statement, embedding = self._embedding_parameter(statement, values)
         self.connection.execute(
             statement,
@@ -114,7 +117,7 @@ class VectorRepository:
     ) -> list[VectorMatch]:
         if self.nodes.get(node.id) is None:
             return []
-        column = "embedding" if self.sqlite else "embedding::text"
+        column = self.column if self.sqlite else f"{self.column}::text"
         raw = self.connection.execute(
             text(f"""SELECT {column} FROM memory_embeddings
             WHERE user_id=:user_id AND namespace=:namespace AND node_id=:id
@@ -164,7 +167,7 @@ class VectorRepository:
         distance = (
             "cosine_distance(e.embedding,:embedding)"
             if self.sqlite
-            else "e.embedding <=> CAST(:embedding AS vector)"
+            else f"e.{self.column} <=> CAST(:embedding AS vector({self.dimension}))"
         )
         fingerprint = content_hash("n.content", self.sqlite)
         statement = text(f"""SELECT n.*, {distance} AS distance
