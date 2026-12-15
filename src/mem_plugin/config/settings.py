@@ -294,13 +294,19 @@ class EngineSettings:
     trigram_threshold: float = 0.2
     rerank_enabled: bool = False
     rerank_max_candidates: int | None = None
+    graph_enabled: bool = False
+    lifecycle_ranking: bool = True
 
 
 def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
     env = _environment(environ, env_file)
-    enabled = env.get("RETRIEVAL_RERANK_ENABLED", "false").lower()
-    if enabled not in {"true", "false"}:
-        raise ConfigurationError("RETRIEVAL_RERANK_ENABLED must be true or false")
+
+    def flag(name, default):
+        value = env.get(name, default).lower()
+        if value not in {"true", "false"}:
+            raise ConfigurationError(f"{name} must be true or false")
+        return value == "true"
+
     rerank_cap = None
     if env.get("RETRIEVAL_RERANK_MAX_CANDIDATES") or env.get("RERANK_PROVIDER") == "tei":
         rerank_cap = _number(env, "RETRIEVAL_RERANK_MAX_CANDIDATES", 8, int, 1, 200)
@@ -309,8 +315,10 @@ def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
         _number(env, "RETRIEVAL_CANDIDATE_LIMIT", 50, int, 1, 200),
         _number(env, "RETRIEVAL_RRF_K", 60, int, 1, 10000),
         _number(env, "RETRIEVAL_TRIGRAM_THRESHOLD", 0.2, float, 0.01, 1),
-        enabled == "true",
+        flag("RETRIEVAL_RERANK_ENABLED", "false"),
         rerank_cap,
+        flag("RETRIEVAL_GRAPH_ENABLED", "false"),
+        flag("RETRIEVAL_LIFECYCLE_ENABLED", "true"),
     )
 
 

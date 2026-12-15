@@ -14,9 +14,9 @@ GET /health 不要求 Token，只表示进程存活。没有重复的 REST CRUD 
 
 | 工具 | 必填参数 | 其他参数 | 返回 |
 | --- | --- | --- | --- |
-| memory.record | content | namespace（可省略）、scope=agent_private、domain=general、memory_type=event、idempotency_key、attributes、domain_payload、source_ref、occurred_at、valid_from、valid_until、expires_at | Memory |
+| memory.record | content | namespace（可省略）、scope=agent_private、domain=general、memory_type=event、idempotency_key、attributes、domain_payload、source_ref、occurred_at、valid_from、valid_until、expires_at、related_ids | Memory |
 | memory.get | memory_id | namespace（可省略） | Memory |
-| memory.search | query | namespace（可省略）、limit=20、mode=hybrid、scope、domain、level、memory_type、occurred_after/before、as_of、attributes、domain_payload | memories、mode、degraded_reasons |
+| memory.search | query | namespace（可省略）、limit=20、mode=hybrid、scope、domain、level、memory_type、occurred_after/before、as_of、attributes、domain_payload | memories、mode、degraded_reasons、group |
 | memory.feedback | memory_id、action | namespace（可省略）、content、idempotency_key | action、memory、可选 replacement |
 | memory.forget | memory_id | namespace（可省略） | deleted 布尔值 |
 | memory.archive | memory_id | namespace（可省略）、repair=false | 校验并提交后的 Memory |
@@ -26,15 +26,19 @@ Memory 保留 ID、正文、namespace、scope、层级、类型、领域、置�
 
 record 在 Note、Audit、Outbox 提交后返回，embedding_status=pending 不等于已经向量化。同一用户/namespace/Agent 下，同一幂等键和同一输入复用记录，不同输入冲突。正文去除两端空白，默认最多 16000 字符；结构化字段各自最多 16000 个 JSON 编码字符，要求有限 JSON 对象。基础准入拦截明确的私钥、Bearer 凭证和结构化密钥字段；这不是完整敏感信息识别器。时间必须带时区，未知值保持空。
 
+`related_ids` 可传最多 8 个当前可见且活动的原子记忆 ID。服务在写入事务中创建 `related_event` 关系，任一目标不可用时整次写入回滚。幂等指纹包含去重排序后的 ID。可用字符串数组 `attributes.aliases` 和 `attributes.topics` 标注别名与主题。纠正时保留这两个字段和原有 `source_ref`，不自动转移旧关系。
+
 search 默认 hybrid，词法和向量召回后按 RRF 融合。mode=keyword 使用 FTS/子串/trigram，mode=literal 使用字面子串；limit 为 1～100，空查询无效。模式、结构化与时间过滤、中文支持、降级语义见 [retrieval.md](retrieval.md)。缺少 Embedding Key 时仍可正常使用关键词检索，响应明确给出原因。
 
-Memory 补充 attributes、domain_payload 与 source_ref；搜索条目还包含 score、channels 和 channel_scores。score 是 RRF 排名分数，不是事实置信度。直接 record/get 的 score 为空、channels 为空。派生结果仍保留直接 source_ids。模型请求期间失效或版本变化的候选不返回。
+Memory 补充 attributes、domain_payload 与 source_ref；搜索条目还包含 score、channels 和 channel_scores。score 是融合与本地调整后的排序分数。按返回顺序使用结果，可选模型重排分数单独列在 channel_scores.rerank 中。图扩展路径见 path 和 path_relations，复核提示见 review_reasons。group 只引用当前响应内的证据 ID。直接 record/get 的 score 为空、channels 为空。派生结果仍保留直接 source_ids。模型请求期间失效或版本变化的候选不返回。
 
 Memory 另包含 context、context_revision、is_dirty。context 是自动关系产生的可追溯标注，不替代 content；is_dirty 表示派生内容等待重新整合，Worker 已支持自动刷新。memory.get 的 relations 返回最多 100 条双方可见的语义关系及其方向、confidence、context_note 和 created_by_event；其他操作的 relations 默认为空。自动边不包括 supersedes。
 
 get/search 的派生条目包含 atomic_source_ids（递归去重的 L0 来源）和 conflict_resolution（该版本的冲突/不确定性处理说明），source_ids 表示直接来源。L0 的 atomic_source_ids 是自身 ID。来源按生成时的 source_version 快照解析，不根据最新子节点内容重写历史。memory.forget 删除明确派生目标后保留无正文的 UUID 标记，防止相同自动分组身份被后台重建；需要遗忘事实本身时定位原始 L0。来源、版本与整合状态见 [数据模型](memory-data-model.md)。
 
-feedback 的 action：
+L3 推断仅在本地通过 `profile-review` 审核。未经确认、已拒绝或证据已失效的 L3 无法通过 search 或 get 读取。MCP 的反馈、归档和恢复工具仅供 L0～L2 使用。个人和运行画像的 Markdown 工具保留各自的凭证边界。
+
+反馈操作如下。
 
 - confirm：清除 needs_review 并记录确认时间，不覆盖原文，也不自动恢复 stale 状态。
 - reject：将目标及依赖其内容的派生记忆标记 stale。

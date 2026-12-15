@@ -49,6 +49,9 @@ class MemoryResponse(BaseModel):
     attributes: dict[str, object] = Field(default_factory=dict)
     domain_payload: dict[str, object] = Field(default_factory=dict)
     source_ref: dict[str, object] = Field(default_factory=dict)
+    review_reasons: list[str] = Field(default_factory=list)
+    path: list[UUID] = Field(default_factory=list)
+    path_relations: list[str] = Field(default_factory=list)
     score: float | None = None
     channels: list[str] = Field(default_factory=list)
     channel_scores: dict[str, float] = Field(default_factory=dict)
@@ -64,6 +67,9 @@ class MemoryResponse(BaseModel):
         excluded = {
             "source_ids",
             "score",
+            "review_reasons",
+            "path",
+            "path_relations",
             "channels",
             "channel_scores",
             "relations",
@@ -81,7 +87,14 @@ class MemoryResponse(BaseModel):
         )
 
 
+class GroupResponse(BaseModel):
+    level: int
+    label: str
+    source_ids: list[UUID]
+
+
 class SearchResult(BaseModel):
+    group: GroupResponse | None = None
     memories: list[MemoryResponse]
     mode: str
     degraded_reasons: list[str] = Field(default_factory=list)

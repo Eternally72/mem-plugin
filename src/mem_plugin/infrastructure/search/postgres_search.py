@@ -1,11 +1,13 @@
 """Parameterized FTS/trigram SQL; no query is allowed to escape its access predicate."""
 
 import re
+from datetime import UTC, datetime
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from mem_plugin.engine.models import SearchFilters
+from mem_plugin.infrastructure.search.lexical import normalize, query_terms
 
 KEYWORD = re.compile(r"[^\W_]+(?:[._-][^\W_]+)*")
 MAX_KEYWORDS = 8
@@ -17,6 +19,7 @@ def filter_sql(
     conditions = ["lifecycle_status='active'"]
     if not include_dirty_summaries:
         conditions.append("(level=0 OR NOT is_dirty)")
+        conditions.append("(level<>3 OR (last_confirmed_at>=updated_at AND NOT needs_review))")
     if filters is None:
         return " AND ".join(conditions), {}
     conditions.extend(
@@ -25,7 +28,9 @@ def filter_sql(
             "(valid_until IS NULL OR valid_until>:as_of)",
         )
     )
-    values: dict[str, object] = {"as_of": filters.as_of}
+    values: dict[str, object] = {
+        "as_of": datetime.now(UTC) if filters.as_of == "now" else filters.as_of
+    }
     for key in ("scope", "domain", "level", "memory_type"):
         value = getattr(filters, key)
         if value is not None:
@@ -61,7 +66,26 @@ def substring_pattern(query):
 def lexical_rows(connection, access, visibility, query, limit, filters, threshold):
     if connection.dialect.name == "sqlite":
         predicate, values = filter_sql(filters, sqlite=True)
-        terms = _keywords(query)
+        words = query_terms(query)
+        params = {**access, **values, "limit": limit, "query": query.casefold()}
+        if words and connection.scalar(text("SELECT 1 FROM sqlite_schema WHERE name='memory_fts'")):
+            # MATCH only receives quoted, normalized tokens, never user-supplied FTS syntax.
+            statement = text(f"""SELECT n.* FROM memory_fts
+                JOIN (SELECT * FROM memory_nodes WHERE {visibility} AND {predicate}) n
+                ON n.id=memory_fts.node_id WHERE memory_fts MATCH :match
+                ORDER BY (instr(casefold(n.content),:query)>0) DESC,
+                    rank,n.updated_at DESC,n.id LIMIT :limit""")
+            rows = (
+                connection.execute(
+                    bind_filters(statement, values),
+                    {**params, "match": " OR ".join(f'"{word}"' for word in words)},
+                )
+                .mappings()
+                .all()
+            )
+            if rows:
+                return rows
+        # Single characters, partial identifiers and SQLite builds without FTS5.
         statement = text(f"""WITH matches AS (
             SELECT *,instr(casefold(content),:query)>0 AS exact_match,
                 (SELECT count(*) FROM json_each(:keywords)
@@ -72,8 +96,7 @@ def lexical_rows(connection, access, visibility, query, limit, filters, threshol
         return [
             {key: value for key, value in row.items() if key not in ("exact_match", "keyword_hits")}
             for row in connection.execute(
-                bind_filters(statement, values),
-                {**access, **values, "limit": limit, "query": query.casefold(), "keywords": terms},
+                bind_filters(statement, values), {**params, "keywords": words}
             ).mappings()
         ]
     predicate, values = filter_sql(filters)
@@ -104,7 +127,9 @@ def lexical_rows(connection, access, visibility, query, limit, filters, threshol
         return rows
     keywords = _keywords(query.lower())
     if len(keywords) < 2:
-        return rows
+        keywords = query_terms(query)
+        if not keywords:
+            return rows
     # Whole-query FTS requires every term. Recover candidates that mention some
     # of the terms when there is no whole-query match.
     fallback = text(f"""SELECT * FROM memory_nodes
@@ -128,3 +153,27 @@ def _keywords(query):
             term for term in KEYWORD.findall(query) if len(term) >= (4 if term.isdecimal() else 2)
         )
     )[:MAX_KEYWORDS]
+
+
+def alias_rows(connection, access, visibility, query, limit, filters):
+    sqlite = connection.dialect.name == "sqlite"
+    predicate, values = filter_sql(filters, sqlite=sqlite)
+    if sqlite:
+        match = """json_type(attributes,'$.aliases')='array' AND EXISTS(
+            SELECT 1 FROM json_each(attributes,'$.aliases') a
+            WHERE a.type='text' AND normalize_label(a.value)=:label)"""
+    else:
+        match = """EXISTS(SELECT 1 FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(attributes->'aliases')='array'
+            THEN attributes->'aliases' ELSE '[]'::jsonb END) AS a(label)
+            WHERE lower(normalize(btrim(a.label),NFKC))=:label)"""
+    statement = text(f"""SELECT * FROM memory_nodes WHERE {visibility} AND {predicate}
+        AND ({match}) ORDER BY updated_at DESC,id LIMIT :limit""")
+    return (
+        connection.execute(
+            bind_filters(statement, values),
+            {**access, **values, "label": normalize(query), "limit": limit},
+        )
+        .mappings()
+        .all()
+    )

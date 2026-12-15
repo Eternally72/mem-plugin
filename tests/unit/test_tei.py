@@ -1,9 +1,6 @@
 import asyncio
 import io
 import json
-import os
-from pathlib import Path
-from uuid import uuid4
 
 import pytest
 from httpx2 import ASGITransport, AsyncClient
@@ -18,46 +15,6 @@ EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"
 RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 QUERY = "紫色抽屉"
 NOTES = [f"测试饼干配方 {index}" for index in range(10)]
-
-
-@pytest.fixture(params=["sqlite", "postgresql"])
-def database_url(request, tmp_path):
-    if request.param == "sqlite":
-        yield f"sqlite:///{tmp_path / 'memory.sqlite3'}"
-        return
-    url = os.getenv("MEM_PLUGIN_TEST_POSTGRES_URL")
-    if not url:
-        pytest.skip("set MEM_PLUGIN_TEST_POSTGRES_URL for the disposable pgvector test database")
-    from alembic import command
-    from alembic.config import Config
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.engine import make_url
-
-    config = Config()
-    migrations = Path(__file__).resolve().parents[2] / "migrations"
-    config.set_main_option("script_location", str(migrations))
-    admin = create_engine(
-        make_url(url).set(drivername="postgresql+psycopg"), isolation_level="AUTOCOMMIT"
-    )
-    name = f"tei_{uuid4().hex}"
-    try:
-        with admin.connect() as connection:
-            connection.execute(text(f"CREATE DATABASE {name}"))
-        isolated = admin.url.set(database=name)
-        engine = create_engine(isolated)
-        try:
-            with engine.connect() as connection:
-                connection.execute(text("CREATE EXTENSION vector"))
-                connection.commit()
-                config.attributes["connection"] = connection
-                command.upgrade(config, "head")
-            yield isolated.render_as_string(hide_password=False)
-        finally:
-            engine.dispose()
-            with admin.connect() as connection:
-                connection.execute(text(f"DROP DATABASE {name}"))
-    finally:
-        admin.dispose()
 
 
 @pytest.fixture
@@ -241,3 +198,56 @@ def test_reembed_old_note_without_mixing_vector_spaces(database_url, tei, capsys
     run_mcp(database_url, env, scenario)
     with create_note_service(database_url, environ=legacy) as memory:
         assert [hit.node.id for hit in memory.recall(ACCESS, QUERY).hits] == [old.id]
+
+
+def test_mcp_returns_paths_and_scoped_group_without_models(database_url):
+    async def scenario(client):
+        first = await mcp(
+            client, "memory.record", content="水星河口", domain="地貌", source_ref={"turn_id": 1}
+        )
+        second = await mcp(
+            client,
+            "memory.record",
+            content="北方海岸",
+            domain="地貌",
+            source_ref={"turn_id": 2},
+            related_ids=[first["id"]],
+        )
+        result = await mcp(client, "memory.search", query="水星", mode="keyword")
+        ids = [first["id"], second["id"]]
+        assert [n["id"] for n in result["memories"]] == ids
+        assert result["memories"][1]["path"] == ids
+        assert result["memories"][1]["path_relations"] == ["related_event"]
+        group = (await mcp(client, "memory.search", query="地貌", mode="keyword"))["group"]
+        assert group["level"] == 2 and set(group["source_ids"]) == set(ids)
+
+    run_mcp(
+        database_url,
+        settings(
+            EMBEDDING_ENABLED="false",
+            RETRIEVAL_RERANK_ENABLED="false",
+            RETRIEVAL_GRAPH_ENABLED="true",
+        ),
+        scenario,
+    )
+
+
+def test_rerank_withdrawal_cannot_reveal_a_broken_path(database_url, monkeypatch):
+    env = settings(EMBEDDING_ENABLED="false", RETRIEVAL_GRAPH_ENABLED="true")
+    with create_note_service(database_url, environ=env) as memory:
+        source = memory.record(ACCESS, "山顶信标")
+        middle = memory.record(ACCESS, "山腰车站", related_ids=[source.id])
+        target = memory.record(ACCESS, "谷底村庄", related_ids=[middle.id])
+
+        def rerank(request, *, timeout):
+            assert request.full_url == "http://127.0.0.1:18082/rerank"
+            texts = json.loads(request.data)["texts"]
+            memory.feedback(ACCESS, middle.id, "reject")
+            return io.BytesIO(
+                json.dumps([{"index": texts.index(target.content), "score": 0.99}]).encode()
+            )
+
+        monkeypatch.setattr("mem_plugin.infrastructure.models.clients.urlopen", rerank)
+        result = memory.recall(ACCESS, "信标", mode="keyword")
+        assert [hit.node.id for hit in result.hits] == [source.id]
+        assert not result.degraded_reasons

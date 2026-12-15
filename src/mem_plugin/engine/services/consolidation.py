@@ -17,6 +17,7 @@ from mem_plugin.engine.errors import (
 from mem_plugin.engine.models import ConsolidationPolicy, ConsolidationProposal, MemoryNode
 from mem_plugin.engine.policies import embedding_hash, note_text
 from mem_plugin.engine.services.derived import can_derive, persist_derived
+from mem_plugin.engine.services.evidence import independent
 from mem_plugin.engine.services.graph import _json_pairs, same_audience, valid_now
 from mem_plugin.engine.services.tasks import dirty, task_trace
 from mem_plugin.observability.models import AuditEvent
@@ -165,17 +166,19 @@ class ConsolidationService:
             "key": key,
             "level": level,
             "model": self._llm.model,
-            "algorithm": "v1",
+            "algorithm": "v2-independent",
             "sources": sorted((str(n.id), n.version) for n in sources),
             "atomic_ids": sorted({str(value) for n in sources for value in mapping[n.id]}),
         }
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
-    def _enough(self, sources, mapping, level):
+    def _enough(self, sources, mapping, leaves, level):
+        ids = dict.fromkeys(v for n in sources for v in mapping[n.id])
+        required = self._policy.min_evidence[level - 1]
         return (
             len(sources) >= self._policy.min_sources[level - 1]
-            and len({v for n in sources for v in mapping[n.id]})
-            >= self._policy.min_evidence[level - 1]
+            and len(independent((leaves[key] for key in ids), required, require_origin=level >= 2))
+            >= required
         )
 
     def _generate(self, task, data, mapping, key, refresh):
@@ -354,7 +357,9 @@ class ConsolidationService:
                     raise TaskLeaseLost("task ownership was lost")
                 self._complete(uow, task)
             return "waiting" if waiting else "budget_blocked"
-        if not self._enough(sources, mapping, level) or (not refresh and seed.id not in mapping):
+        if not self._enough(sources, mapping, leaves, level) or (
+            not refresh and seed.id not in mapping
+        ):
             proposals = ()
         else:
             key = seed.consolidation_key or "manual-" + seed.id.hex
@@ -435,7 +440,7 @@ class ConsolidationService:
                 for proposal in proposals:
                     selected = [n for n in sources if n.id in proposal.source_ids]
                     if (
-                        not self._enough(selected, mapping, level)
+                        not self._enough(selected, mapping, leaves, level)
                         or proposal.confidence < self._policy.min_confidence
                     ):
                         if refresh:

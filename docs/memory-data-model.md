@@ -1,6 +1,6 @@
 # 当前数据模型
 
-以 `engine/models.py` 与 Alembic `0001`～`0010` 为当前实现基准。MCP 与 Python 共用 NoteAPI，旧五字段模型已退役。
+以 `engine/models.py` 与 Alembic `0001`～`0012` 和 SQLite schema v3 为当前实现基准。MCP 与 Python 共用 NoteAPI，旧五字段模型已退役。
 
 ## Memory Node
 
@@ -47,7 +47,7 @@ AccessContext 是可信宿主交付的已授权上下文，不承担身份认证
 
 ## 向量与任务
 
-`memory_embeddings` 固定 qwen3.7-text-embedding-flash / 1024 维，按 Node 保存当前向量，包含 Node 版本、内容 Hash 和模型维度。当前确定性输入只使用 `content`，不拼接任意 JSON 或凭证。
+`memory_embeddings` 按节点、模型和维度保存当前向量，支持 qwen3.7-text-embedding-flash / 1024 维和 BAAI/bge-small-zh-v1.5 / 512 维。SQLite 的 `memory_fts` 独立于向量表，由触发器同步活动正文的分词索引。当前确定性输入只使用 `content`，不拼接任意 JSON 或凭证。
 
 向量写入锁定 Node，检查版本与 Hash；读取在 SQL 内先限定可见性，只返回 active 且版本/Hash 一致的向量。派生正文变化后设为 pending，旧向量不再参与召回，新向量异步覆盖。正文不变且已有当前向量时更新向量版本并复用。Embedding 输入规则变化必须同时调整 Hash 与重新向量化方案。
 

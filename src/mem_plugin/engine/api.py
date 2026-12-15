@@ -57,6 +57,7 @@ class NoteAPI(Protocol):
         valid_from: datetime | None = None,
         valid_until: datetime | None = None,
         expires_at: datetime | None = None,
+        related_ids: list[UUID | str] | None = None,
     ) -> MemoryNode: ...
     def get(self, access: AccessContext, node_id: UUID | str) -> MemoryNode: ...
     def archive(
@@ -75,6 +76,7 @@ class NoteAPI(Protocol):
         filters: SearchFilters | None = None,
         mode: str = "hybrid",
     ) -> RecallResult: ...
+    def pending_profiles(self, access: AccessContext) -> list[MemoryNode]: ...
     def feedback(
         self,
         access: AccessContext,
@@ -82,6 +84,8 @@ class NoteAPI(Protocol):
         action: str,
         content: str | None = None,
         idempotency_key: str | None = None,
+        *,
+        expected_version: int | None = None,
     ) -> FeedbackResult: ...
     def forget(self, access: AccessContext, node_id: UUID | str) -> bool: ...
     def forget_all(self, access: AccessContext) -> int:

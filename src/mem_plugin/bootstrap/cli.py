@@ -13,6 +13,10 @@ def main(argv=None):
         from mem_plugin.bootstrap.credentials import main as credentials
 
         return credentials(args[1:])
+    if args and args[0] == "profile-review":
+        from mem_plugin.bootstrap.profile_review import main as profile_review
+
+        return profile_review(args[1:])
     if args and args[0] == "reembed":
         from mem_plugin.bootstrap.reembed import main as reembed
 

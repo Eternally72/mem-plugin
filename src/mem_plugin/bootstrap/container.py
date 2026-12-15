@@ -130,6 +130,8 @@ def create_note_service(
                 policy.trigram_threshold,
                 policy.rerank_enabled,
                 policy.rerank_max_candidates,
+                graph_enabled=policy.graph_enabled,
+                lifecycle_ranking=policy.lifecycle_ranking,
             ),
         )
         yield NoteService(

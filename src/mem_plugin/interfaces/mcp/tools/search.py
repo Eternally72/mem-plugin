@@ -1,6 +1,6 @@
 """Protocol mapping for bounded retrieval; all ranking rules belong to the engine."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -11,7 +11,7 @@ from mem_plugin.engine.api import NoteAPI
 from mem_plugin.engine.errors import MemoryError
 from mem_plugin.engine.models import Scope, SearchFilters
 from mem_plugin.interfaces.mcp.context import ToolIdentity
-from mem_plugin.interfaces.mcp.schemas import MemoryResponse, SearchResult
+from mem_plugin.interfaces.mcp.schemas import GroupResponse, MemoryResponse, SearchResult
 
 
 def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
@@ -51,7 +51,7 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
                     memory_type=memory_type,
                     occurred_after=occurred_after,
                     occurred_before=occurred_before,
-                    as_of=as_of or datetime.now(UTC),
+                    as_of=as_of or "now",
                     attributes=attributes or {},
                     domain_payload=domain_payload or {},
                 ),
@@ -59,6 +59,9 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
             )
             return SearchResult(
                 mode=result.mode,
+                group=GroupResponse.model_validate(result.group, from_attributes=True)
+                if result.group
+                else None,
                 degraded_reasons=list(result.degraded_reasons),
                 memories=[
                     MemoryResponse.from_memory(
@@ -69,6 +72,9 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
                     ).model_copy(
                         update={
                             "score": hit.score,
+                            "review_reasons": list(hit.review_reasons),
+                            "path": list(hit.path),
+                            "path_relations": list(hit.path_relations),
                             "channels": list(hit.channels),
                             "channel_scores": hit.channel_scores,
                         }

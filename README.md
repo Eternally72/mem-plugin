@@ -46,7 +46,7 @@ flowchart TB
 | L2 | Domain Memory | 跨主题的领域模式与稳定认识 |
 | L3 | User Profile | 有持续证据支持的长期偏好、习惯与目标 |
 
-L1–L3 为派生记忆，通过相邻层级的 DAG 保留来源；语义关联单独维护。高层记忆仅在证据满足条件时生成，并可追溯至 L0。
+检索时可以直接从当前有效的 L0 组织 L1 主题或 L2 领域证据，无需等待后台摘要。已有的持久化 L1–L3 仍通过版本化来源图追溯到 L0。数据库中的 L3 推断需要本地审核，独立于个人和评测轮次的 `USER.md`。会话回放、授权和提示词组装由宿主控制。
 
 - **可靠写入**：原子记忆、Audit 与 Outbox 在同一事务提交，模型处理在后台执行。
 - **混合检索**：向量与关键词候选通过 RRF 融合，支持时间及结构化字段过滤；向量服务不可用时可降级为关键词检索。
@@ -57,6 +57,20 @@ L1–L3 为派生记忆，通过相邻层级的 DAG 保留来源；语义关联�
 ### Agent 使用协议
 
 [Memory Skill](skills/mem-plugin/SKILL.md) 定义 Agent 的记忆使用流程：在已授权任务开始时召回背景，形成可复用结论后保存，最终结果可见后补充结果记忆。Skill 由 Agent 宿主加载，MCP 服务负责提供工具与执行记忆操作。
+
+### 无模型检索与画像审核
+
+关闭 `EMBEDDING_ENABLED` 和 `RETRIEVAL_RERANK_ENABLED` 后，检索仍能使用中文词法索引、别名、主题和领域证据。写入时可以提供 `attributes.aliases`、`attributes.topics`、`domain` 和 `source_ref.turn_id`。确有联系的原始笔记可以用 `related_ids` 连接。详见[检索规则](docs/retrieval.md)。
+
+在插件目录下用部署者配置检查默认空间的待审 L3 推断。每行包含 ID、版本、内容及证据 ID。选择确认或拒绝之一，将占位符替换为列表中的值。
+
+```bash
+uv run --no-sync mem-plugin profile-review list
+uv run --no-sync mem-plugin profile-review confirm <ID> <版本>
+uv run --no-sync mem-plugin profile-review reject <ID> <版本>
+```
+
+指定其他已授权空间时，在 `profile-review` 后加 `--namespace <名称>`。只有当前待审版本可以处理。确认需要至少两条来源独立且仍有效的原始证据。来源失效或画像重新发布后，旧确认不再适用。拒绝会阻止同一自动分组 ID 重新发布。MCP 工具无法自行审批 L3，审核不会改写 Markdown。
 
 ## 使用指南
 
@@ -99,6 +113,8 @@ uv run --no-sync python scripts/init_env.py
 | `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_MODEL`、`MEM_PLUGIN_OPENAI_API_KEY`、`MEM_PLUGIN_OPENAI_TEMPERATURE` | 在插件自己的 `.env` 中设置记忆模型的接口地址、名称、密钥和温度 |
 | `DEEPSEEK_LLM_BASE_URL`、`DEEPSEEK_LLM_API_KEY`、`DEEPSEEK_LLM_MODEL` | DeepSeek LLM 配置 |
 | `BAILIAN_LLM_BASE_URL`、`BAILIAN_LLM_API_KEY`、`BAILIAN_LLM_MODEL` | 百炼 LLM 配置 |
+| `RETRIEVAL_GRAPH_ENABLED` | 默认关闭。按已有 L0 关系进行两跳个性化 PageRank 扩展，独立于后台自动建图开关 `GRAPH_ENABLED` |
+| `RETRIEVAL_LIFECYCLE_ENABLED` | 默认开启。结合重要性、置信度与时效调整当前查询的排序，不回写评分 |
 | `RETRIEVAL_RERANK_ENABLED` | 可选重排开关，使用各自后端的独立配置 |
 
 Embedding、LLM 与 Rerank 分别管理凭证。模型思考模式、超时和处理预算等参数见 `.env.example`。
@@ -134,7 +150,7 @@ uv run --no-sync mem-plugin reembed --namespace default --limit 100
 ./start.sh
 ```
 
-SQLite 在首次启动时自动初始化。数据库与诊断文件保存在 `mem-plugin/data/sqlite/`，归档按 `ARCHIVE_DIR` 保存。所有工具继续根据 MCP 凭证限制可访问的身份和命名空间。测试凭证各自对应独立命名空间。
+SQLite 首次启动自动初始化，旧库在启动时事务升级到版本 3。升级前请先停止旧版服务并备份数据库。支持 FTS5 时会为已有的有效笔记建立词法索引，无需重算向量。已建索引的库需继续使用带 FTS5 的 SQLite。数据库与诊断文件保存在 `mem-plugin/data/sqlite/`，归档按 `ARCHIVE_DIR` 保存。所有工具继续根据 MCP 凭证限制可访问的身份和命名空间。测试凭证各自对应独立命名空间。
 
 切换数据库前先停止服务，并在 `.env` 中修改 `MEM_PLUGIN_DB_BACKEND`。两种数据库各自保留自己的数据和 MCP 凭证。续跑已有评测时使用该轮原来的数据库，切换后以新的 `run_id` 启动评测。
 

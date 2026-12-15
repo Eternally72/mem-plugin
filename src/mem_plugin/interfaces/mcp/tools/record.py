@@ -28,6 +28,7 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
         valid_from: datetime | None = None,
         valid_until: datetime | None = None,
         expires_at: datetime | None = None,
+        related_ids: list[str] | None = None,
     ) -> MemoryResponse:
         """Save one independently usable fact, event or decision with its necessary context.
 
@@ -36,6 +37,8 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
         findings and decisions in separate calls. Keep each decision with its key reason,
         and group related metrics from one evaluation. Use source_ref for the evidence
         location and keep trade details and parameter sweeps in the research log.
+        Use attributes.aliases for exact names, attributes.topics for topic labels,
+        source_ref.turn_id for the original turn. Only link known related facts by related_ids.
         Record final results once observed. Embedding may be pending after the commit.
         """
         try:
@@ -53,6 +56,7 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
                 valid_from=valid_from,
                 valid_until=valid_until,
                 expires_at=expires_at,
+                related_ids=related_ids,
             )
             return MemoryResponse.from_memory(node)
         except MemoryError as exc:
