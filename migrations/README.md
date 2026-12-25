@@ -1,6 +1,6 @@
 # PostgreSQL 迁移
 
-此目录是 Alembic 唯一 Schema 入口，revision 为 `0001`～`0012` 的线性链。
+此目录是 Alembic 唯一 Schema 入口，revision 为 `0001`～`0013` 的线性链。
 
 在仓库根目录安装 `postgres` extra、配置私有 `DATABASE_URL` 后执行：
 
@@ -28,3 +28,5 @@ API、Worker 和 Scheduler 不执行迁移。已执行迁移不可修改，Schem
 不要将测试管理 URL 指向生产环境。
 
 `0010` 增加独立有效/复核/衰减/恢复状态与归档 Manifest，将词法 GIN 改为 active 部分索引。升级不删除业务数据，旧迁移保持不变；写归档文件由 Engine 用例执行，迁移不操作文件系统。详见 [生命周期](../docs/memory-lifecycle.md)。
+
+`0013` 添加会话卡片索引、实体及本地审核表。历史内容保持不变。切换架构请使用 `MEM_PLUGIN_MEMORY_ARCHITECTURE`。降级数据库到 `0012` 会丢失新增索引与审批记录。

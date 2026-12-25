@@ -296,6 +296,14 @@ class EngineSettings:
     rerank_max_candidates: int | None = None
     graph_enabled: bool = False
     lifecycle_ranking: bool = True
+    architecture: str = "session"
+
+
+def _architecture(env):
+    mode = env.get("MEM_PLUGIN_MEMORY_ARCHITECTURE", "session").strip().lower()
+    if mode not in {"session", "legacy"}:
+        raise ConfigurationError("MEM_PLUGIN_MEMORY_ARCHITECTURE must be session or legacy")
+    return mode
 
 
 def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
@@ -317,8 +325,9 @@ def load_engine_settings(*, environ=None, env_file=None) -> EngineSettings:
         _number(env, "RETRIEVAL_TRIGRAM_THRESHOLD", 0.2, float, 0.01, 1),
         flag("RETRIEVAL_RERANK_ENABLED", "false"),
         rerank_cap,
-        flag("RETRIEVAL_GRAPH_ENABLED", "false"),
+        flag("RETRIEVAL_GRAPH_ENABLED", "false") and _architecture(env) == "legacy",
         flag("RETRIEVAL_LIFECYCLE_ENABLED", "true"),
+        _architecture(env),
     )
 
 
@@ -356,7 +365,7 @@ def load_graph_settings(*, environ=None, env_file=None) -> GraphSettings:
     if enabled not in {"true", "false"}:
         raise ConfigurationError("GRAPH_ENABLED must be true or false")
     return GraphSettings(
-        enabled == "true",
+        _architecture(env) == "legacy" and enabled == "true",
         _number(env, "GRAPH_CANDIDATE_LIMIT", 5, int, 1, 10),
         _number(env, "GRAPH_MAX_DISTANCE", 0.35, float, 0, 2),
         _number(env, "GRAPH_MIN_CONFIDENCE", 0.75, float, 0, 1),
@@ -490,7 +499,7 @@ def load_consolidation_settings(*, environ=None, env_file=None):
     if enabled not in {"true", "false"}:
         raise ConfigurationError("CONSOLIDATION_ENABLED must be true or false")
     return ConsolidationSettings(
-        enabled == "true",
+        _architecture(env) == "legacy" and enabled == "true",
         tuple(
             _number(env, f"CONSOLIDATION_L{level}_MIN_SOURCES", 2, int, 2, 100)
             for level in range(1, 4)

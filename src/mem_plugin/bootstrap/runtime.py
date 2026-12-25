@@ -20,7 +20,10 @@ from mem_plugin.config.logging import configure_logging, terminal_line
 from mem_plugin.config.private_file import write_private_json
 from mem_plugin.config.settings import (
     ConfigurationError,
+    load_consolidation_settings,
     load_environment,
+    load_graph_settings,
+    load_lifecycle_settings,
     load_settings,
 )
 from mem_plugin.engine.errors import MemoryError
@@ -203,7 +206,17 @@ def main(argv=None):
             role: [sys.executable, "-m", "mem_plugin.bootstrap." + role]
             for role in ("api", "worker", "scheduler")
         }
-        if settings.embedding.configured:
+        scheduled = (
+            load_consolidation_settings(environ=env).enabled
+            or load_lifecycle_settings(environ=env).enabled
+        )
+        if not scheduled:
+            commands.pop("scheduler")
+            if not settings.embedding.configured:
+                commands.pop("worker")
+        if settings.embedding.configured and (
+            scheduled or load_graph_settings(environ=env).enabled
+        ):
             worker_command = commands["worker"]
             commands["worker"] = [*worker_command, "--task-group", "maintenance"]
             commands["embedding-worker"] = [*worker_command, "--task-group", "embedding"]

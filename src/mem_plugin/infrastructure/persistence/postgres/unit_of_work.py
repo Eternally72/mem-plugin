@@ -6,6 +6,7 @@ from mem_plugin.engine.errors import MemoryStorageError
 from mem_plugin.engine.models import AccessContext
 from mem_plugin.infrastructure.jobs.postgres_outbox import OutboxRepository
 from mem_plugin.infrastructure.observability.postgres_store import AuditRepository
+from mem_plugin.infrastructure.persistence.postgres.cards import CardRepository
 from mem_plugin.infrastructure.persistence.postgres.consolidation import ConsolidationRepository
 from mem_plugin.infrastructure.persistence.postgres.database import Database
 from mem_plugin.infrastructure.persistence.postgres.lifecycle import LifecycleRepository
@@ -42,6 +43,7 @@ class PostgresUnitOfWork:
         self.nodes = NodeRepository(
             self.connection, self.access, self.embedding_model, self.embedding_dimension
         )
+        self.cards = CardRepository(self.connection, self.access, self.nodes)
         self.lifecycle = LifecycleRepository(self.connection, self.access, self.nodes)
         self.consolidation = ConsolidationRepository(self.connection, self.access)
         self.graph = GraphRepository(self.connection, self.access, self.nodes)
@@ -54,6 +56,13 @@ class PostgresUnitOfWork:
             self.connection, self.access, self.nodes, self.embedding_model, self.embedding_dimension
         )
         return self
+
+    def read_snapshot(self):
+        """Call before the first query. SQLite already has an explicit transaction."""
+        if self.connection.dialect.name == "postgresql":
+            self.connection.exec_driver_sql(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )
 
     def commit(self):
         try:

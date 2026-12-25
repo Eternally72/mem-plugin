@@ -1,6 +1,6 @@
 """Persistence contract; implementations live in infrastructure."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from types import TracebackType
 from typing import Protocol, Self
@@ -136,7 +136,25 @@ class VectorRepository(Protocol):
     ) -> list[VectorMatch]: ...
 
 
+class CardRepository(Protocol):
+    def add(
+        self,
+        node: MemoryNode,
+        session: str,
+        tags: tuple[tuple[str, str], ...],
+        signal: str,
+        origin: str,
+    ) -> None: ...
+    def names(self, query: str, filters: SearchFilters) -> list[tuple[str, str]]: ...
+    def members(self, kind: str, name: str, filters: SearchFilters) -> list[MemoryNode]: ...
+    def signals(self, filters: SearchFilters) -> Iterable[tuple[MemoryNode, str, str]]: ...
+    def decisions(self) -> dict[str, tuple[str, str]]: ...
+    def review(self, claim: str, status: str, evidence: str) -> None: ...
+    def clear_reviews(self) -> None: ...
+
+
 class UnitOfWork(Protocol):
+    cards: CardRepository
     nodes: NodeRepository
     graph: GraphRepository
     versions: VersionRepository
@@ -153,6 +171,7 @@ class UnitOfWork(Protocol):
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None: ...
+    def read_snapshot(self) -> None: ...
     def commit(self) -> None: ...
 
 

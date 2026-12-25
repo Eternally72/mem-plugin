@@ -12,11 +12,15 @@ GET /health 不要求 Token，只表示进程存活。没有重复的 REST CRUD 
 
 ## 工具
 
+默认使用[三层会话记忆](session-memory.md)。`memory.record` 允许在顶层或 `source_ref` 中注明会话与发言，两处同时提供时值应一致。`attributes.title` 提供标题，`attributes.entities` 提供有原文依据的实体，`attributes.signal` 表达待核对的偏好。旧客户端仍可只传 `content`。
+
+`memory.search` 的 `memories` 始终包含可访问的 L0 卡片。`connections` 返回 L1 线索，`profiles` 返回相关且生效的 L2 画像。`level=1/2` 只查相应层级及其证据，`level=3` 在会话模式下无效。画像文件不可读时，`profile_unavailable` 表示此次跳过 L2，其他层仍可用。
+
 | 工具 | 必填参数 | 其他参数 | 返回 |
 | --- | --- | --- | --- |
-| memory.record | content | namespace（可省略）、scope=agent_private、domain=general、memory_type=event、idempotency_key、attributes、domain_payload、source_ref、occurred_at、valid_from、valid_until、expires_at、related_ids | Memory |
+| memory.record | content | namespace（可省略）、scope=agent_private、domain=general、memory_type=event、idempotency_key、attributes、domain_payload、source_ref、occurred_at、valid_from、valid_until、expires_at、related_ids、session_id、turn_id | Memory |
 | memory.get | memory_id | namespace（可省略） | Memory |
-| memory.search | query | namespace（可省略）、limit=20、mode=hybrid、scope、domain、level、memory_type、occurred_after/before、as_of、attributes、domain_payload | memories、mode、degraded_reasons、group |
+| memory.search | query | namespace（可省略）、limit=20、mode=hybrid、scope、domain、level、memory_type、occurred_after/before、as_of、attributes、domain_payload | memories、mode、degraded_reasons、connections、profiles、group |
 | memory.feedback | memory_id、action | namespace（可省略）、content、idempotency_key | action、memory、可选 replacement |
 | memory.forget | memory_id | namespace（可省略） | deleted 布尔值 |
 | memory.archive | memory_id | namespace（可省略）、repair=false | 校验并提交后的 Memory |
@@ -31,6 +35,8 @@ record 在 Note、Audit、Outbox 提交后返回，embedding_status=pending 不�
 search 默认 hybrid，词法和向量召回后按 RRF 融合。mode=keyword 使用 FTS/子串/trigram，mode=literal 使用字面子串；limit 为 1～100，空查询无效。模式、结构化与时间过滤、中文支持、降级语义见 [retrieval.md](retrieval.md)。缺少 Embedding Key 时仍可正常使用关键词检索，响应明确给出原因。
 
 Memory 补充 attributes、domain_payload 与 source_ref；搜索条目还包含 score、channels 和 channel_scores。score 是融合与本地调整后的排序分数。按返回顺序使用结果，可选模型重排分数单独列在 channel_scores.rerank 中。图扩展路径见 path 和 path_relations，复核提示见 review_reasons。group 只引用当前响应内的证据 ID。直接 record/get 的 score 为空、channels 为空。派生结果仍保留直接 source_ids。模型请求期间失效或版本变化的候选不返回。
+
+以下派生条目和 L3 规则适用于 `legacy` 模式。
 
 Memory 另包含 context、context_revision、is_dirty。context 是自动关系产生的可追溯标注，不替代 content；is_dirty 表示派生内容等待重新整合，Worker 已支持自动刷新。memory.get 的 relations 返回最多 100 条双方可见的语义关系及其方向、confidence、context_note 和 created_by_event；其他操作的 relations 默认为空。自动边不包括 supersedes。
 

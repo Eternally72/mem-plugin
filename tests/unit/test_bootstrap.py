@@ -91,8 +91,12 @@ def test_missing_dependencies_have_actionable_error():
         ),
     ],
 )
-def test_worker_claims_only_its_task_group(monkeypatch, group, expected):
+@pytest.mark.parametrize("architecture", ["session", "legacy"])
+def test_worker_claims_only_its_task_group(monkeypatch, group, expected, architecture):
+    if architecture == "session":
+        expected = expected & {"embedding.requested", "lifecycle.maintain"}
     env = {
+        "MEM_PLUGIN_MEMORY_ARCHITECTURE": architecture,
         "DATABASE_URL": "postgresql://unit@localhost/test",
         "EMBEDDING_API_KEY": "test-embedding",
         "DEEPSEEK_LLM_API_KEY": "test-chat",
@@ -127,8 +131,10 @@ def test_disabled_embeddings_skip_writes_to_the_embedding_queue():
     connection.execute.assert_not_called()
 
 
-def test_disabled_embeddings_keep_maintenance_handlers(monkeypatch):
+@pytest.mark.parametrize("architecture", ["session", "legacy"])
+def test_disabled_embeddings_keep_maintenance_handlers(monkeypatch, architecture):
     env = {
+        "MEM_PLUGIN_MEMORY_ARCHITECTURE": architecture,
         "DATABASE_URL": "postgresql://unit@localhost/test",
         "EMBEDDING_ENABLED": "false",
         "EMBEDDING_API_KEY": "test-embedding",
@@ -145,8 +151,12 @@ def test_disabled_embeddings_keep_maintenance_handlers(monkeypatch):
         "mem_plugin.infrastructure.jobs.postgres_outbox.PostgresTaskQueue", Mock(return_value=queue)
     )
     worker_main(["--once"], environ=env)
-    assert set(queue.claim.call_args.args[2]) == {
-        "consolidation.requested",
-        "consolidation.refresh",
-        "lifecycle.maintain",
-    }
+    assert set(queue.claim.call_args.args[2]) == (
+        {"lifecycle.maintain"}
+        if architecture == "session"
+        else {
+            "consolidation.requested",
+            "consolidation.refresh",
+            "lifecycle.maintain",
+        }
+    )

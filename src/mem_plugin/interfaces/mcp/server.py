@@ -38,13 +38,13 @@ def create_server(
     for register in (
         record.register,
         get.register,
-        search.register,
         feedback.register,
         forget.register,
         archive.register,
         restore.register,
     ):
         register(server, memory, identity)
+    search.register(server, memory, identity, user_profile=user_profile, run_profile=run_profile)
     if user_profile is not None:
         profile.register(server, user_profile)
     if run_profile is not None:

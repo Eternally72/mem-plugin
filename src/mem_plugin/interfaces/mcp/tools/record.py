@@ -29,19 +29,25 @@ def register(server: FastMCP, memory: NoteAPI, identity: ToolIdentity) -> None:
         valid_until: datetime | None = None,
         expires_at: datetime | None = None,
         related_ids: list[str] | None = None,
+        session_id: str | None = None,
+        turn_id: str | None = None,
     ) -> MemoryResponse:
-        """Save one independently usable fact, event or decision with its necessary context.
+        """Record one contextual L0 card. Preserve the source, time, plan and qualifications.
 
-        Use one to three sentences per research note, usually at most 300 characters.
-        Rewrite drafts over 400 characters before calling. Record formal results, research
-        findings and decisions in separate calls. Keep each decision with its key reason,
-        and group related metrics from one evaluation. Use source_ref for the evidence
-        location and keep trade details and parameter sweeps in the research log.
-        Use attributes.aliases for exact names, attributes.topics for topic labels,
-        source_ref.turn_id for the original turn. Only link known related facts by related_ids.
-        Record final results once observed. Embedding may be pending after the commit.
+        Use the actual session_id and turn_id supplied by the host. Omit unknown IDs.
+        Use attributes.title and attributes.entities, e.g. [{"type":"project","name":"Atlas"}].
+        Types are project, person, place, organization and work. Only name literal entities.
+        For an exact first-person preference use memory_type=preference and attributes.signal
+        as key=value. An agent cannot declare or approve a preference.
+        Keep research notes concise. Separate observed results from decisions and hypotheses.
         """
         try:
+            source_ref = dict(source_ref or {})
+            for key, value in (("session_id", session_id), ("turn_id", turn_id)):
+                if value is not None:
+                    if key in source_ref and source_ref[key] != value:
+                        raise ToolError(f"invalid_input: conflicting {key}")
+                    source_ref[key] = value
             node = memory.record(
                 identity.access(namespace),
                 content,
