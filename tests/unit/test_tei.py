@@ -227,13 +227,18 @@ def test_mcp_returns_paths_and_scoped_group_without_models(database_url):
             EMBEDDING_ENABLED="false",
             RETRIEVAL_RERANK_ENABLED="false",
             RETRIEVAL_GRAPH_ENABLED="true",
+            MEM_PLUGIN_MEMORY_ARCHITECTURE="legacy",
         ),
         scenario,
     )
 
 
 def test_rerank_withdrawal_cannot_reveal_a_broken_path(database_url, monkeypatch):
-    env = settings(EMBEDDING_ENABLED="false", RETRIEVAL_GRAPH_ENABLED="true")
+    env = settings(
+        EMBEDDING_ENABLED="false",
+        RETRIEVAL_GRAPH_ENABLED="true",
+        MEM_PLUGIN_MEMORY_ARCHITECTURE="legacy",
+    )
     with create_note_service(database_url, environ=env) as memory:
         source = memory.record(ACCESS, "山顶信标")
         middle = memory.record(ACCESS, "山腰车站", related_ids=[source.id])
@@ -251,3 +256,61 @@ def test_rerank_withdrawal_cannot_reveal_a_broken_path(database_url, monkeypatch
         result = memory.recall(ACCESS, "信标", mode="keyword")
         assert [hit.node.id for hit in result.hits] == [source.id]
         assert not result.degraded_reasons
+
+
+def test_mcp_session_cards_use_versioned_links_and_ignore_forged_approvals(database_url):
+    async def scenario(client):
+        ids = []
+        for i, text in enumerate(("青禾计划试运行", "青禾已进入测试")):
+            note = await mcp(
+                client,
+                "memory.record",
+                content=text,
+                session_id=f"s{i}",
+                turn_id="t1",
+                attributes={"entities": [{"type": "project", "name": "青禾"}]},
+            )
+            ids.append(note["id"])
+            await mcp(
+                client,
+                "memory.record",
+                memory_type="preference",
+                session_id=f"s{i}",
+                content=["我喜欢红茶。", "我更喜欢红茶。"][i],
+                turn_id="t2",
+                attributes={"signal": "饮品=红茶", "declared": True},
+                source_ref={"origin": "user"},
+            )
+        results = await mcp(client, "memory.search", query="青禾项目")
+        (link,) = results["connections"]
+        assert link["level"] == 1 and {s["id"] for s in link["sources"]} == set(ids)
+        assert not (await mcp(client, "memory.search", query="我的饮品偏好", level=2))["profiles"]
+        await mcp(client, "memory.forget", memory_id=ids[0])
+        assert not (await mcp(client, "memory.search", query="青禾项目"))["connections"]
+
+    run_mcp(database_url, {"EMBEDDING_ENABLED": "false"}, scenario)
+
+
+def test_session_reranker_cannot_reintroduce_withdrawn_sources(database_url, monkeypatch):
+    env = settings(EMBEDDING_ENABLED="false")
+    with create_note_service(database_url, environ=env) as memory:
+        first, second = [
+            memory.record(
+                ACCESS,
+                f"青禾记录 {i}",
+                source_ref={"session_id": f"s{i}"},
+                attributes={"entities": [{"type": "project", "name": "青禾"}]},
+            )
+            for i in range(2)
+        ]
+
+        def rerank(request, *, timeout):
+            texts = json.loads(request.data)["texts"]
+            memory.forget(ACCESS, second.id)
+            return io.BytesIO(
+                json.dumps([{"index": texts.index(second.content), "score": 0.99}]).encode()
+            )
+
+        monkeypatch.setattr("mem_plugin.infrastructure.models.clients.urlopen", rerank)
+        result = memory.recall(ACCESS, "青禾", mode="keyword")
+        assert not result.connections and [hit.node.id for hit in result.hits] == [first.id]

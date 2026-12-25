@@ -98,3 +98,18 @@ def test_terminal_relay_colors_fields_without_touching_source(monkeypatch):
     assert source.getvalue() == line
     monkeypatch.setenv("NO_COLOR", "1")
     assert log_config.terminal_line(line, role="worker") == "[worker] " + line
+
+
+def test_session_without_background_work_starts_only_api(monkeypatch):
+    env = {
+        "MEM_PLUGIN_MCP_TOKEN": "unit-token-" * 4,
+        "EMBEDDING_ENABLED": "false",
+        "LIFECYCLE_ENABLED": "false",
+        "CONSOLIDATION_ENABLED": "true",
+    }
+    supervise = Mock()
+    monkeypatch.setattr(runtime, "load_environment", lambda: env)
+    monkeypatch.setattr(runtime, "check_database", Mock())
+    monkeypatch.setattr(runtime, "supervise", supervise)
+    runtime.main([])
+    assert set(supervise.call_args.args[0]) == {"api"}

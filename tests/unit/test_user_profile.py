@@ -259,3 +259,69 @@ def test_profile_does_not_treat_commented_markdown_as_a_section(tmp_path):
             )
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=10))
+
+
+def test_search_suppresses_profile_conflicts_only_for_matching_file(tmp_path):
+    from mem_plugin.bootstrap.container import create_note_service
+
+    owner = AccessContext("owner", "local")
+    namespace = "client_" + "b" * 32
+    trajectory = AccessContext(namespace, namespace, namespace)
+    token = {
+        "label": "trajectory:toy:" + "b" * 16,
+        "namespace": namespace,
+        "expires_at": datetime.now(UTC) + timedelta(hours=1),
+    }
+    personal = tmp_path / "USER.md"
+    personal.write_text("- 饮品：用户手工选择")
+    rotated = "client_" + "c" * 32
+    next_token = {**token, "namespace": rotated, "label": "trajectory:toy:" + "c" * 16}
+    env = {"EMBEDDING_ENABLED": "false"}
+    with create_note_service(
+        f"sqlite:///{tmp_path / 'db'}", environ=env, use_models=False
+    ) as memory:
+        memory.declare(owner, "饮品=红茶")
+        memory.declare(trajectory, "饮品=绿茶")
+        memory.record(AccessContext(rotated, rotated, rotated), "灰蓝色手册")
+        app = create_app(
+            memory,
+            identity=ToolIdentity(owner, frozenset({"default"})),
+            mcp_url="http://testserver/mcp",
+            token="owner-token",
+            resolve_scoped={"scope": token, "rotated": next_token}.get,
+            user_profile=UserProfileFile(personal),
+            run_profile=partial(resolve_run_profile, tmp_path),
+        )
+
+        async def scenario():
+            async with (
+                app.router.lifespan_context(app),
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://testserver"
+                ) as client,
+            ):
+                args = {"query": "我的饮品偏好", "level": 2}
+                result = await call(client, "memory.search", args)
+                assert not result["structuredContent"]["profiles"]
+                run = await call(client, "memory.search", args, "scope")
+                (item,) = run["structuredContent"]["profiles"]
+                assert item["signal"] == "饮品=绿茶"
+                assert "用户手工选择" not in str(run)
+                await call(
+                    client,
+                    "memory.run_profile.patch",
+                    {"section": "长期约定", "action": "add", "content": "饮品=白水"},
+                    "scope",
+                )
+                run = await call(client, "memory.search", args, "scope")
+                assert not run["structuredContent"]["profiles"]
+                fresh = await call(
+                    client, "memory.search", {"query": "灰蓝色", "mode": "keyword"}, "rotated"
+                )
+                result = fresh["structuredContent"]
+                assert result["memories"][0]["content"] == "灰蓝色手册"
+                assert result["degraded_reasons"] == ["profile_unavailable"]
+                assert not result["profiles"]
+                assert (await call(client, "memory.run_profile.get", token="rotated"))["isError"]
+
+        asyncio.run(asyncio.wait_for(scenario(), timeout=20))

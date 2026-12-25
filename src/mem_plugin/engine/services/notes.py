@@ -32,6 +32,9 @@ from mem_plugin.engine.services.forget import forget_in_transaction
 from mem_plugin.engine.services.graph import refresh_contexts
 from mem_plugin.engine.services.retrieval import RetrievalService
 from mem_plugin.engine.services.tasks import dirty
+from mem_plugin.engine.session.capture import batch
+from mem_plugin.engine.session.cards import index_card, prepare_card, signal_text
+from mem_plugin.engine.session.profiles import resolve, review
 from mem_plugin.observability.models import AuditEvent, TraceContext
 from mem_plugin.observability.tracing import Tracer
 
@@ -43,13 +46,6 @@ def _identifier(value: UUID | str) -> UUID:
         raise InvalidMemoryInput("invalid memory ID") from exc
 
 
-def _get(uow: UnitOfWork, node_id: UUID | str, *, lock: bool = False) -> MemoryNode:
-    node = uow.nodes.get(_identifier(node_id), lock=lock)
-    if node is None:
-        raise MemoryNotFound("memory not found in access scope")
-    return node
-
-
 class NoteService:
     def __init__(
         self,
@@ -59,14 +55,23 @@ class NoteService:
         retrieval: RetrievalService | None = None,
         max_note_characters: int = 16000,
         consolidation_enabled: bool = False,
+        extractor=None,
         lifecycle=None,
     ):
         self._uow = uow_factory
         self._tracer = tracer
         self._retrieval = retrieval or RetrievalService(uow_factory, tracer)
+        self._extractor = extractor
+        self._session = self._retrieval.session
         self._max_note_characters = max_note_characters
         self._consolidation_enabled = consolidation_enabled
         self._lifecycle = lifecycle
+
+    def _get(self, uow: UnitOfWork, node_id: UUID | str, *, lock: bool = False) -> MemoryNode:
+        node = uow.nodes.get(_identifier(node_id), lock=lock)
+        if node is None or (self._session and node.level):
+            raise MemoryNotFound("memory not found in access scope")
+        return node
 
     def _effects(
         self,
@@ -167,6 +172,8 @@ class NoteService:
                 {key: value.isoformat() for key, value in dates.items() if value is not None}
             )
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+            if self._session:
+                prepare_card(content, extra["attributes"], extra["source_ref"], memory_type)
             node = MemoryNode(
                 user_id=access.user_id,
                 agent_id=access.agent_id,
@@ -187,8 +194,10 @@ class NoteService:
                 if saved.request_hash != digest:
                     raise MemoryConflict("idempotency key was used for different input")
                 if saved.id == node.id:
+                    if self._session:
+                        index_card(uow, saved)
                     for target_id in targets:
-                        target = _get(uow, target_id)
+                        target = self._get(uow, target_id)
                         if target.level or target.lifecycle_status != "active":
                             raise InvalidMemoryInput("related_ids require active atomic memories")
                         uow.graph.semantic(saved, target, "related_event")
@@ -196,10 +205,68 @@ class NoteService:
                 uow.commit()
                 return saved
 
+    def _require_session(self):
+        if not self._session:
+            raise InvalidMemoryInput("session architecture is disabled")
+
+    def profiles(self, access, *, user_text=""):
+        self._require_session()
+        with self._uow(access) as uow:
+            uow.read_snapshot()
+            return resolve(uow.cards, datetime.now(UTC), user_text)
+
+    def review_profile(self, access, profile_id, action):
+        self._require_session()
+        with self._uow(access) as uow:
+            uow.graph.lock_scope()
+            review(uow.cards, datetime.now(UTC), profile_id, action)
+            uow.commit()
+
+    def declare(self, access, signal):
+        self._require_session()
+        signal = signal_text(signal)
+        node = MemoryNode(
+            user_id=access.user_id,
+            agent_id=access.agent_id,
+            namespace=access.namespace,
+            content=signal,
+            valid_from=datetime.now(UTC),
+            memory_type="preference",
+            attributes={"signal": signal},
+        )
+        return self._save_cards(access, [node], "declared")[0]
+
+    def consolidate(self, access, session_id, turns, *, episodes=None):
+        """Import completed user turns via a trusted host, never a model-facing tool."""
+        self._require_session()
+        # Model I/O and source validation precede the write transaction.
+        nodes = batch(
+            access, session_id, turns, episodes, self._extractor, self._max_note_characters
+        )
+        return self._save_cards(access, nodes, "user")
+
+    def _save_cards(self, access, nodes, origin):
+        saved = []
+        with self._tracer.span(
+            "session.save", access.user_id, access.namespace, access.agent_id
+        ) as trace:
+            with self._uow(access) as uow:
+                uow.graph.lock_scope()
+                for node in nodes:
+                    result = uow.nodes.insert(node)
+                    if result.request_hash != node.request_hash:
+                        raise MemoryConflict("source already belongs to a different card")
+                    if result.id == node.id:
+                        index_card(uow, node, origin)
+                        self._effects(uow, node, trace, "created")
+                    saved.append(result)
+                uow.commit()
+        return tuple(saved)
+
     def get(self, access: AccessContext, node_id: UUID | str) -> MemoryNode:
         with self._tracer.span("get", access.user_id, access.namespace, access.agent_id):
             with self._uow(access) as uow:
-                node = _get(uow, node_id)
+                node = self._get(uow, node_id)
                 if node.level == 3:
                     now = datetime.now(UTC)
                     if not uow.nodes.eligible(
@@ -218,7 +285,11 @@ class NoteService:
                 raise InvalidMemoryInput("limit must be 1..100")
             with self._uow(access) as uow:
                 now = datetime.now(UTC)
-                nodes = uow.nodes.search(query.strip(), limit, SearchFilters(as_of=now))
+                nodes = uow.nodes.search(
+                    query.strip(),
+                    limit,
+                    SearchFilters(as_of=now, level=0 if self._session else None),
+                )
                 sources = current_sources(uow, nodes, now)
                 return [n for n in nodes if not n.level or n.id in sources]
 
@@ -229,26 +300,37 @@ class NoteService:
         limit: int = 20,
         filters: SearchFilters | None = None,
         mode: str = "hybrid",
+        *,
+        user_text="",
     ) -> RecallResult:
-        return self._retrieval.recall(access, query, limit, filters, mode)
+        return self._retrieval.recall(access, query, limit, filters, mode, user_text=user_text)
 
     def relations(self, access: AccessContext, node_id: UUID | str) -> tuple[SemanticRelation, ...]:
         with self._tracer.span("relations", access.user_id, access.namespace, access.agent_id):
             with self._uow(access) as uow:
-                node = _get(uow, node_id)
+                node = self._get(uow, node_id)
                 return uow.graph.relations(node.id)
 
     def archive(self, access, node_id, *, repair=False):
         if self._lifecycle is None:
             raise ArchiveError("archive storage is not configured")
+        if self._session:
+            self.get(access, node_id)
         return self._lifecycle.archive(access, node_id, repair=repair)
 
     def restore(self, access, node_id):
         if self._lifecycle is None:
             raise ArchiveError("archive storage is not configured")
+        if self._session:
+            self.get(access, node_id)
         return self._lifecycle.restore(access, node_id)
 
+    def _require_legacy(self):
+        if self._session:
+            raise InvalidMemoryInput("this operation requires legacy memory")
+
     def pending_profiles(self, access: AccessContext) -> list[MemoryNode]:
+        self._require_legacy()
         with self._uow(access) as uow:
             return uow.nodes.pending_profiles()
 
@@ -279,7 +361,7 @@ class NoteService:
                 raise InvalidMemoryInput("idempotency key must not be blank")
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
-                old = _get(uow, node_id, lock=True)
+                old = self._get(uow, node_id, lock=True)
                 if expected_version is not None and (
                     old.level != 3
                     or type(expected_version) is not int
@@ -320,6 +402,20 @@ class NoteService:
                                 sort_keys=True,
                             ).encode()
                         ).hexdigest()
+                        attributes = {
+                            key: old.attributes[key]
+                            for key in ("aliases", "topics")
+                            if key in old.attributes
+                        }
+                        reference = old.source_ref
+                        if self._session and "session_id" in old.source_ref:
+                            # A replacement is no longer a verbatim quote of the previous turn.
+                            reference = {
+                                "session_id": old.source_ref["session_id"],
+                                "corrects": str(old.id),
+                            }
+                            attributes = {"entities": old.attributes.get("entities", [])}
+                            prepare_card(content, attributes, reference, old.memory_type)
                         candidate = MemoryNode(
                             user_id=access.user_id,
                             namespace=access.namespace,
@@ -327,12 +423,8 @@ class NoteService:
                             scope=old.scope,
                             domain=old.domain,
                             memory_type=old.memory_type,
-                            source_ref=old.source_ref,
-                            attributes={
-                                key: old.attributes[key]
-                                for key in ("aliases", "topics")
-                                if key in old.attributes
-                            },
+                            source_ref=reference,
+                            attributes=attributes,
                             content=content.strip(),
                             idempotency_key=idempotency_key,
                             request_hash=digest,
@@ -346,6 +438,8 @@ class NoteService:
                             raise MemoryConflict(
                                 "correction target is no longer active; read its replacement"
                             )
+                        if self._session:
+                            index_card(uow, replacement)
                         uow.graph.semantic(replacement, old, "supersedes")
                         if self._consolidation_enabled:
                             for parent in uow.graph.parents(old.id):
@@ -378,7 +472,7 @@ class NoteService:
                         trace.trace_id,
                     )
                 )
-                current = _get(uow, old.id)
+                current = self._get(uow, old.id)
                 uow.commit()
                 return FeedbackResult(action, current, replacement)
 
@@ -388,8 +482,9 @@ class NoteService:
         ) as trace:
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
-                target = uow.nodes.get(_identifier(node_id), lock=True)
-                if target is None:
+                try:
+                    target = self._get(uow, node_id, lock=True)
+                except MemoryNotFound:
                     return False
                 forget_in_transaction(
                     uow,
@@ -413,6 +508,8 @@ class NoteService:
                     uow.graph.lock_scope()
                     ids = uow.nodes.ids(100)
                     if not ids:
+                        uow.cards.clear_reviews()
+                        uow.commit()
                         break
                     for node_id in ids:
                         node = uow.nodes.get(node_id, lock=True)
@@ -433,12 +530,13 @@ class NoteService:
     def link_hierarchy(
         self, access: AccessContext, child_id: UUID | str, parent_id: UUID | str
     ) -> None:
+        self._require_legacy()
         with self._tracer.span(
             "link_hierarchy", access.user_id, access.namespace, access.agent_id
         ) as trace:
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
-                child, parent = _get(uow, child_id), _get(uow, parent_id)
+                child, parent = self._get(uow, child_id), self._get(uow, parent_id)
                 changed = self._hierarchy(uow, child, parent)
                 if changed:
                     uow.audit.append(
@@ -492,7 +590,7 @@ class NoteService:
         ) as trace:
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
-                source, target = _get(uow, source_id), _get(uow, target_id)
+                source, target = self._get(uow, source_id), self._get(uow, target_id)
                 changed = uow.graph.semantic(source, target, relation)
                 if changed:
                     uow.audit.append(
@@ -519,6 +617,7 @@ class NoteService:
         scope: Scope = Scope.AGENT_PRIVATE,
         domain: str = "general",
     ) -> MemoryNode:
+        self._require_legacy()
         with self._tracer.span(
             "derive", access.user_id, access.namespace, access.agent_id
         ) as trace:
@@ -558,6 +657,7 @@ class NoteService:
         source_ids: tuple[UUID, ...],
         reason: str,
     ) -> MemoryNode:
+        self._require_legacy()
         with self._tracer.span(
             "publish", access.user_id, access.namespace, access.agent_id
         ) as trace:
@@ -569,7 +669,7 @@ class NoteService:
                 raise InvalidMemoryInput("expected version must be a positive integer")
             with self._uow(access) as uow:
                 uow.graph.lock_scope()
-                old = _get(uow, node_id, lock=True)
+                old = self._get(uow, node_id, lock=True)
                 if old.level == 0:
                     raise InvalidMemoryInput(
                         "atomic facts require an explicit correction, not overwrite"
@@ -601,12 +701,13 @@ class NoteService:
                 return node
 
     def version(self, access: AccessContext, node_id: UUID | str, version: int) -> MemoryVersion:
+        self._require_legacy()
         with self._tracer.span("version", access.user_id, access.namespace, access.agent_id):
             with self._uow(access) as uow:
-                node = _get(uow, node_id)
+                node = self._get(uow, node_id)
                 result = uow.versions.get(node.id, version)
                 if result is None:
                     raise MemoryNotFound("memory version not found")
                 for source in result.source_ids:
-                    _get(uow, source)
+                    self._get(uow, source)
                 return result

@@ -10,6 +10,7 @@ from mem_plugin.engine.models import (
     FeedbackResult,
     MemoryNode,
     MemoryVersion,
+    Profile,
     RecallResult,
     Scope,
     SearchFilters,
@@ -41,6 +42,17 @@ RunProfileResolver = Callable[[str, str], UserProfileAPI | None]
 class NoteAPI(Protocol):
     """The single memory contract used by MCP and direct Python callers."""
 
+    def profiles(self, access: AccessContext, *, user_text: str = "") -> tuple[Profile, ...]: ...
+    def review_profile(self, access: AccessContext, profile_id: str, action: str) -> None: ...
+    def declare(self, access: AccessContext, signal: str) -> MemoryNode: ...
+    def consolidate(
+        self,
+        access: AccessContext,
+        session_id: str,
+        turns: list[dict[str, str]],
+        *,
+        episodes: list[dict] | None = None,
+    ) -> tuple[MemoryNode, ...]: ...
     def record(
         self,
         access: AccessContext,
@@ -75,6 +87,8 @@ class NoteAPI(Protocol):
         limit: int = 20,
         filters: SearchFilters | None = None,
         mode: str = "hybrid",
+        *,
+        user_text: str | Callable[[], str] = "",
     ) -> RecallResult: ...
     def pending_profiles(self, access: AccessContext) -> list[MemoryNode]: ...
     def feedback(

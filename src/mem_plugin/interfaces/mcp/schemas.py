@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from mem_plugin.engine.models import MemoryNode, MemoryVersion
+from mem_plugin.engine.models import Connection, MemoryNode, MemoryVersion, Profile
 
 
 class RelationResponse(BaseModel):
@@ -94,6 +94,8 @@ class GroupResponse(BaseModel):
 
 
 class SearchResult(BaseModel):
+    connections: list[Connection] = Field(default_factory=list)
+    profiles: list[Profile] = Field(default_factory=list)
     group: GroupResponse | None = None
     memories: list[MemoryResponse]
     mode: str

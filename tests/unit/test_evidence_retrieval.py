@@ -35,8 +35,12 @@ def test_chinese_recall_and_aliases_without_a_model(database_url):
         assert not memory.recall(A, "CI-17").hits
 
 
+def legacy(url, **options):
+    return service(url, MEM_PLUGIN_MEMORY_ARCHITECTURE="legacy", **options)
+
+
 def test_expansion_is_opt_in_bounded_and_every_step_must_remain_visible(database_url):
-    with service(database_url, RETRIEVAL_GRAPH_ENABLED="true") as memory:
+    with legacy(database_url, RETRIEVAL_GRAPH_ENABLED="true") as memory:
         seed = memory.record(A, "月湖站", scope="user_global")
         middle = memory.record(A, "蓝门", related_ids=[seed.id])
         end = memory.record(A, "石桥", related_ids=[middle.id], scope="user_global")
@@ -51,15 +55,15 @@ def test_expansion_is_opt_in_bounded_and_every_step_must_remain_visible(database
         assert "lifecycle" in result.hits[2].channel_scores
         assert len(memory.recall(B, "月湖站").hits) == 1
         assert len(memory.recall(A, "月湖站", mode="literal").hits) == 1
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         assert len(memory.recall(A, "月湖站").hits) == 1
-    with service(database_url, RETRIEVAL_GRAPH_ENABLED="true") as memory:
+    with legacy(database_url, RETRIEVAL_GRAPH_ENABLED="true") as memory:
         memory.feedback(A, middle.id, "reject")
         assert len(memory.recall(A, "月湖站").hits) == 1
 
 
 def test_only_independent_facts_support_a_domain_or_topic(database_url):
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
 
         def write(text, turn):
             return memory.record(
@@ -93,7 +97,7 @@ def test_profile_confirmation_is_bound_to_a_version_and_current_evidence(databas
 
     from mem_plugin.engine.errors import MemoryConflict
 
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         first = memory.record(A, "第一次选择纸质记录", source_ref={"turn_id": 1})
         second = memory.record(A, "另一次打印了报告", source_ref={"turn_id": 2})
         topic = memory.derive(A, "归档", 1, (first.id, second.id))
@@ -120,7 +124,7 @@ def test_summary_validity_and_current_lifecycle_ranking(database_url):
 
     from mem_plugin.engine.models import SearchFilters
 
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         now = datetime.now(UTC)
         old = memory.record(A, "海星旧路线", valid_until=now - timedelta(days=3))
         memory.derive(A, "冰原方案", 1, (old.id,))
@@ -146,6 +150,7 @@ def test_local_review_rejects_stale_ids_and_mcp_cannot_self_approve(database_url
 
     env = {
         "DATABASE_URL": database_url,
+        "MEM_PLUGIN_MEMORY_ARCHITECTURE": "legacy",
         "EMBEDDING_ENABLED": "false",
         "MEM_PLUGIN_MCP_TOKEN": "synthetic" * 5,
         "MEM_PLUGIN_USER_ID": A.user_id,
@@ -154,7 +159,7 @@ def test_local_review_rejects_stale_ids_and_mcp_cannot_self_approve(database_url
     if database_url.startswith("sqlite:///"):
         env["MEM_PLUGIN_DB_BACKEND"] = "sqlite"
         env["MEM_PLUGIN_SQLITE_PATH"] = database_url.removeprefix("sqlite:///")
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         notes = [
             memory.record(A, text, source_ref={"turn_id": "same"})
             for text in ["画了折线图", "增加图例"]
@@ -169,7 +174,7 @@ def test_local_review_rejects_stale_ids_and_mcp_cannot_self_approve(database_url
     main(["list"], environ=env)
     assert json.loads(capsys.readouterr().out)["id"] == str(profile.id)
     main(["reject", str(profile.id), "1"], environ=env)
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         assert not memory.pending_profiles(A)
         assert not memory.recall(A, "可视化").hits
 
@@ -214,7 +219,7 @@ def test_review_protects_direct_access_and_no_new_evidence_from_correction(datab
 
     from mem_plugin.engine.errors import MemoryAccessDenied, MemoryConflict
 
-    with service(database_url) as memory:
+    with legacy(database_url) as memory:
         first = memory.record(
             A,
             "东站的记录",

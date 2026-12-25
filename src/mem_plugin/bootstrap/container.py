@@ -28,6 +28,21 @@ def _embedding_client(settings):
     )
 
 
+def _chat(llm):
+    from mem_plugin.infrastructure.models.clients import ChatClient
+
+    return ChatClient(
+        llm.provider,
+        llm.base_url,
+        llm.api_key,
+        llm.model,
+        timeout_seconds=llm.timeout_seconds,
+        enable_thinking=llm.enable_thinking,
+        reasoning_effort=llm.reasoning_effort,
+        temperature=llm.temperature,
+    )
+
+
 def _lifecycle(uow, tracer, settings, consolidation_enabled):
     from mem_plugin.engine.models import LifecyclePolicy, TypeLifecyclePolicy
     from mem_plugin.engine.services.lifecycle import LifecycleService
@@ -56,7 +71,7 @@ def create_model_clients(*, llm_provider: str | None = None) -> ModelClients:
         load_llm_settings,
         load_rerank_settings,
     )
-    from mem_plugin.infrastructure.models.clients import ChatClient, RerankClient
+    from mem_plugin.infrastructure.models.clients import RerankClient
 
     embedding, llm, rerank = (
         load_embedding_settings(),
@@ -65,16 +80,7 @@ def create_model_clients(*, llm_provider: str | None = None) -> ModelClients:
     )
     return ModelClients(
         _embedding_client(embedding) if embedding.enabled else None,
-        ChatClient(
-            llm.provider,
-            llm.base_url,
-            llm.api_key,
-            llm.model,
-            timeout_seconds=llm.timeout_seconds,
-            enable_thinking=llm.enable_thinking,
-            reasoning_effort=llm.reasoning_effort,
-            temperature=llm.temperature,
-        ),
+        _chat(llm),
         RerankClient(rerank.provider, rerank.base_url, rerank.api_key, rerank.model),
     )
 
@@ -89,6 +95,7 @@ def create_note_service(
         load_embedding_settings,
         load_engine_settings,
         load_lifecycle_settings,
+        load_llm_settings,
         load_rerank_settings,
     )
     from mem_plugin.engine.models import RetrievalPolicy
@@ -131,13 +138,20 @@ def create_note_service(
                 policy.rerank_enabled,
                 policy.rerank_max_candidates,
                 graph_enabled=policy.graph_enabled,
+                architecture=policy.architecture,
                 lifecycle_ranking=policy.lifecycle_ranking,
             ),
+        )
+        llm = (
+            load_llm_settings(environ=environ)
+            if use_models and policy.architecture == "session"
+            else None
         )
         yield NoteService(
             uow,
             tracer,
             retrieval=retrieval,
+            extractor=_chat(llm) if llm and llm.api_key and llm.model else None,
             max_note_characters=policy.max_note_characters,
             consolidation_enabled=load_consolidation_settings(environ=environ).enabled,
             lifecycle=_lifecycle(
@@ -173,7 +187,6 @@ def create_worker(
     from mem_plugin.engine.services.embedding import EmbeddingService
     from mem_plugin.engine.services.graph import GraphService
     from mem_plugin.infrastructure.jobs.postgres_outbox import PostgresTaskQueue
-    from mem_plugin.infrastructure.models.clients import ChatClient
     from mem_plugin.infrastructure.observability.postgres_store import PostgresTraceSink
     from mem_plugin.infrastructure.persistence.database import open_database
     from mem_plugin.infrastructure.persistence.postgres.unit_of_work import PostgresUnitOfWork
@@ -234,16 +247,7 @@ def create_worker(
         graph = (
             GraphService(
                 uow,
-                ChatClient(
-                    llm.provider,
-                    llm.base_url,
-                    llm.api_key,
-                    llm.model,
-                    timeout_seconds=llm.timeout_seconds,
-                    enable_thinking=llm.enable_thinking,
-                    reasoning_effort=llm.reasoning_effort,
-                    temperature=llm.temperature,
-                ),
+                _chat(llm),
                 tracer,
                 GraphPolicy(
                     graph_settings.candidate_limit,
@@ -270,16 +274,7 @@ def create_worker(
             else None,
             consolidation=ConsolidationService(
                 uow,
-                ChatClient(
-                    llm.provider,
-                    llm.base_url,
-                    llm.api_key,
-                    llm.model,
-                    timeout_seconds=llm.timeout_seconds,
-                    enable_thinking=llm.enable_thinking,
-                    reasoning_effort=llm.reasoning_effort,
-                    temperature=llm.temperature,
-                ),
+                _chat(llm),
                 tracer,
                 ConsolidationPolicy(
                     **{

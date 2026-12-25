@@ -1,6 +1,12 @@
 # 当前数据模型
 
-以 `engine/models.py` 与 Alembic `0001`～`0012` 和 SQLite schema v3 为当前实现基准。MCP 与 Python 共用 NoteAPI，旧五字段模型已退役。
+以 `engine/models.py` 与 Alembic `0001`～`0013` 和 SQLite schema v4 为当前实现基准。MCP 与 Python 共用 NoteAPI，旧五字段模型已退役。
+
+## 会话索引
+
+默认 `session` 只写 L0。`memory_session_cards` 绑定节点版本、会话和来源级别，`memory_card_entities` 按类型和名称建立索引。两表随原文级联删除。`memory_profile_reviews` 按用户、命名空间、Agent 与偏好摘要值保存审核结论和证据版本。显式清空整个空间时同时清理该身份的审核记录。单条拒绝会跨证据保留，避免自动复活。
+
+下表也列出 `legacy` 使用的兼容字段。会话模式的 L1 与 L2 仅在读取时产生，没有独立的可修改节点。
 
 ## Memory Node
 

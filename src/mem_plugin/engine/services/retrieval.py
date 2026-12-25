@@ -4,7 +4,12 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
-from mem_plugin.engine.errors import InvalidMemoryInput, MemoryStorageError, ModelProviderError
+from mem_plugin.engine.errors import (
+    InvalidMemoryInput,
+    MemoryError,
+    MemoryStorageError,
+    ModelProviderError,
+)
 from mem_plugin.engine.models import (
     AccessContext,
     MemoryNode,
@@ -23,7 +28,18 @@ from mem_plugin.engine.services.evidence import (
     rank_current,
 )
 from mem_plugin.engine.services.expansion import expand
+from mem_plugin.engine.session.profiles import selected
+from mem_plugin.engine.session.routes import include, route, typed_hits
 from mem_plugin.observability.tracing import Tracer
+
+
+def _read_profile(user_text):
+    # A rotated credential cannot inherit another run's file. Skip the entire
+    # profile layer when priority cannot be checked, without losing L0 or L1.
+    try:
+        return user_text() if callable(user_text) else user_text
+    except MemoryError:
+        return None
 
 
 def fuse(
@@ -66,6 +82,10 @@ class RetrievalService:
         self._embedding, self._reranker = embedding, reranker
         self._policy = policy or RetrievalPolicy()
 
+    @property
+    def session(self):
+        return self._policy.architecture == "session"
+
     def recall(
         self,
         access: AccessContext,
@@ -73,6 +93,8 @@ class RetrievalService:
         limit: int = 20,
         filters: SearchFilters | None = None,
         mode: str = "hybrid",
+        *,
+        user_text="",
     ) -> RecallResult:
         with self._tracer.span(
             "search", access.user_id, access.namespace, access.agent_id
@@ -86,6 +108,13 @@ class RetrievalService:
             if mode not in {"literal", "keyword", "hybrid"}:
                 raise InvalidMemoryInput("mode must be literal, keyword or hybrid")
             filters = filters or SearchFilters()
+            layer = filters.level
+            if self.session:
+                if layer == 3:
+                    raise InvalidMemoryInput("session layers are L0, L1 and L2")
+                if mode == "literal" and layer in (1, 2):
+                    raise InvalidMemoryInput("literal search is for L0 cards")
+                filters = replace(filters, level=0)
             current_query = filters.as_of == "now"
             filters = replace(
                 filters,
@@ -94,6 +123,24 @@ class RetrievalService:
                 domain_payload=structured_fields(filters.domain_payload),
             )
             query = query.strip()
+            if self.session and layer in (1, 2):
+                if layer == 2:
+                    user_text = _read_profile(user_text)
+                    if user_text is None:
+                        return RecallResult((), "keyword", ("profile_unavailable",))
+                with self._uow(access) as uow:
+                    uow.read_snapshot()
+                    if layer == 1:
+                        links, nodes = route(uow.cards, query, filters, limit)
+                        return RecallResult(
+                            tuple(include([], nodes, "connection", limit)),
+                            "keyword",
+                            connections=links,
+                        )
+                    profiles, nodes = selected(uow, query, filters, limit, user_text, True)
+                    return RecallResult(
+                        tuple(include([], nodes, "profile", limit)), "keyword", profiles=profiles
+                    )
             budget = max(limit, self._policy.candidate_limit)
             reasons = []
             with self._tracer.span(
@@ -108,7 +155,7 @@ class RetrievalService:
                         )
                     )
                     group, members = (None, [])
-                    if mode != "literal" and filters.level in (None, 0):
+                    if not self.session and mode != "literal" and filters.level in (None, 0):
                         group, members = choose_group(uow.nodes.labelled(query, budget, filters))
                 span.attributes["candidate_count"] = len(lexical)
             vector = []
@@ -155,7 +202,9 @@ class RetrievalService:
             ) as span:
                 hits = fuse(lexical, vector, self._policy.rrf_k)
                 span.attributes.update(rrf_k=self._policy.rrf_k, candidate_count=len(hits))
-            if hits and mode != "literal" and self._policy.graph_enabled:
+            if self.session and mode != "literal":
+                hits = typed_hits(query, hits)
+            if hits and mode != "literal" and self._policy.graph_enabled and not self.session:
                 try:
                     with self._uow(access) as uow:
                         hits, fallback = expand(uow.graph, hits, filters, self._policy.rrf_k)
@@ -167,22 +216,40 @@ class RetrievalService:
                 hits = include_group(hits, group, members, self._policy.rrf_k)
                 if current_query and self._policy.lifecycle_ranking:
                     hits = rank_current(hits, filters.as_of, query)
-            # Don't send withdrawn facts to a model. Recheck after network I/O,
-            # including a failed rerank that falls back to the original list.
-            hits, sources, group = self._current(access, hits, filters, current_query, group)
+            # No transaction is kept open across a provider call. Revalidate before
+            # sending and rebuild the final answer from one snapshot even on fallback.
             if self._policy.rerank_enabled:
                 if self._reranker is None:
                     reasons.append("rerank_not_configured")
                 elif hits:
-                    try:
-                        hits = self._rerank(access, hits, query, budget)
-                    except ModelProviderError:
-                        reasons.append("rerank_unavailable")
-                    hits, sources, group = self._current(
-                        access, hits, filters, current_query, group
-                    )
-            if mode != "literal":
-                hits = distinct(hits, sources)
+                    with self._uow(access) as uow:
+                        hits, _, group = self._current(uow, hits, filters, current_query, group)
+                    if hits:
+                        try:
+                            hits = self._rerank(access, hits, query, budget)
+                        except ModelProviderError:
+                            reasons.append("rerank_unavailable")
+            connections = ()
+            profiles = ()
+            enrich = self.session and mode != "literal" and layer is None
+            if enrich:
+                user_text = _read_profile(user_text)
+                if user_text is None:
+                    reasons.append("profile_unavailable")
+            if current_query:
+                filters = replace(filters, as_of=datetime.now(UTC))
+            with self._uow(access) as uow:
+                uow.read_snapshot()
+                hits, sources, group = self._current(uow, hits, filters, False, group)
+                if mode != "literal":
+                    hits = distinct(hits, sources)
+                if enrich:
+                    evidence = []
+                    if user_text is not None:
+                        profiles, evidence = selected(uow, query, filters, limit, user_text, False)
+                    connections, members = route(uow.cards, query, filters, limit - len(evidence))
+                    hits = include(hits, members, "connection", limit - len(evidence))
+                    hits = include(hits, evidence, "profile", limit)
             if group:
                 ids = tuple(h.node.id for h in hits[:limit] if h.node.id in group.source_ids)
                 group = replace(group, source_ids=ids) if len(ids) >= 2 else None
@@ -192,19 +259,21 @@ class RetrievalService:
                 result_count=min(len(hits), limit),
                 degraded_reasons=reasons,
             )
-            return RecallResult(tuple(hits[:limit]), actual_mode, tuple(reasons), group)
+            return RecallResult(
+                tuple(hits[:limit]), actual_mode, tuple(reasons), group, connections, profiles
+            )
 
-    def _current(self, access, hits, filters, current_query, group):
+    @staticmethod
+    def _current(uow, hits, filters, current_query, group):
         sources = {}
         if hits:
             if current_query:
                 filters = replace(filters, as_of=datetime.now(UTC))
-            with self._uow(access) as uow:
-                current = {
-                    node.id: node
-                    for node in uow.nodes.eligible(tuple(hit.node.id for hit in hits), filters)
-                }
-                sources = current_sources(uow, current.values(), filters.as_of)
+            current = {
+                node.id: node
+                for node in uow.nodes.eligible(tuple(hit.node.id for hit in hits), filters)
+            }
+            sources = current_sources(uow, current.values(), filters.as_of)
             hits = [
                 replace(hit, node=current[hit.node.id])
                 for hit in hits

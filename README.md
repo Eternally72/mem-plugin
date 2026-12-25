@@ -2,7 +2,7 @@
 
 面向 Personal Agent 的独立记忆服务，提供基于 MCP Streamable HTTP 的持久化记忆接口。
 
-系统以原子记忆为基础，结合语义关联、L0–L3 层级整合与混合检索，为 Agent 提供可追溯的历史信息。Python 服务通过 uv 在本机运行，默认使用 SQLite，也支持 PostgreSQL 与 pgvector。
+默认采用 Lepus 的[三层会话记忆](docs/session-memory.md)。保存有来源的会话卡片，在查询时生成跨会话线索和长期画像。Python 服务通过 uv 在本机运行，默认使用 SQLite，也支持 PostgreSQL 与 pgvector。
 
 [系统架构](#系统架构) · [使用指南](#使用指南)
 
@@ -31,22 +31,21 @@ flowchart TB
 | 层次 | 对应模块 | 职责 |
 | --- | --- | --- |
 | 接入层 | `interfaces/` | MCP 工具、认证、参数校验、身份上下文与健康检查 |
-| 记忆核心 | `engine/` | 记忆读写、纠正与删除、检索、关联、层级整合和生命周期管理 |
+| 记忆核心 | `engine/` | 会话卡片、线索、画像、检索、纠正与生命周期管理 |
 | 基础设施层 | `infrastructure/` | SQLite、PostgreSQL、检索、模型服务、Outbox、归档与观测数据存储 |
 | 运行支撑 | `bootstrap/`、`config/`、`workers/`、`scheduler/`、`observability/` | 依赖组装、配置、任务执行、周期调度与 Trace / Span 上下文 |
 
-运行时由 API、Worker 和 Scheduler 三个独立进程组成，共享所选数据库。API 提供同步记忆接口，Worker 消费 Outbox，执行向量生成、关联与整合，Scheduler 定期提交整合及生命周期任务。`start.sh` 统一管理三个进程。
+`start.sh` 统一管理进程。API 提供同步读写，Worker 负责已启用的向量和维护任务，Scheduler 定期检查生命周期。关闭向量与后台维护时，会话引擎可单独启动 API。
 
 ### 记忆模型与处理流程
 
-| 层级 | 记忆类型 | 内容 |
+| 层级 | 内容 | 证据 |
 | --- | --- | --- |
-| L0 | Atomic Note | 可独立理解和验证的事实、事件、计划或决策 |
-| L1 | Topic Memory | 同一主题或局部事件的聚合 |
-| L2 | Domain Memory | 跨主题的领域模式与稳定认识 |
-| L3 | User Profile | 有持续证据支持的长期偏好、习惯与目标 |
+| L0 会话卡片 | 一次会话可以保存多张卡，保留事件、计划和限定条件 | 会话、发言、原文、时间和版本 |
+| L1 跨会话线索 | 同类型实体在不同会话中的同名记录 | 至少两个会话，名称或类型有歧义时不展开 |
+| L2 长期画像 | 手写 `USER.md`、明确声明、确认项与稳定偏好 | 从 L0 直接计算，冲突暂停自动推断，手写内容优先 |
 
-检索时可以直接从当前有效的 L0 组织 L1 主题或 L2 领域证据，无需等待后台摘要。已有的持久化 L1–L3 仍通过版本化来源图追溯到 L0。数据库中的 L3 推断需要本地审核，独立于个人和评测轮次的 `USER.md`。会话回放、授权和提示词组装由宿主控制。
+L1、L2 都在读取时生成，无需等待后台摘要。授权、发言角色、会话回放与提示词组装由宿主控制。[接入示例与升级方法](docs/session-memory.md)
 
 - **可靠写入**：原子记忆、Audit 与 Outbox 在同一事务提交，模型处理在后台执行。
 - **混合检索**：向量与关键词候选通过 RRF 融合，支持时间及结构化字段过滤；向量服务不可用时可降级为关键词检索。
@@ -60,17 +59,15 @@ flowchart TB
 
 ### 无模型检索与画像审核
 
-关闭 `EMBEDDING_ENABLED` 和 `RETRIEVAL_RERANK_ENABLED` 后，检索仍能使用中文词法索引、别名、主题和领域证据。写入时可以提供 `attributes.aliases`、`attributes.topics`、`domain` 和 `source_ref.turn_id`。确有联系的原始笔记可以用 `related_ids` 连接。详见[检索规则](docs/retrieval.md)。
-
-在插件目录下用部署者配置检查默认空间的待审 L3 推断。每行包含 ID、版本、内容及证据 ID。选择确认或拒绝之一，将占位符替换为列表中的值。
+关闭 `EMBEDDING_ENABLED` 和 `RETRIEVAL_RERANK_ENABLED` 后仍可使用中文词法、标题别名、实体线索和证据画像。普通 Agent 提供 `session_id`、`turn_id` 和 `attributes.entities`。可信宿主还可按会话整理用户原话。普通 MCP 笔记不能自行批准长期偏好。
 
 ```bash
-uv run --no-sync mem-plugin profile-review list
-uv run --no-sync mem-plugin profile-review confirm <ID> <版本>
-uv run --no-sync mem-plugin profile-review reject <ID> <版本>
+uv run --no-sync mem-plugin session profiles
+uv run --no-sync mem-plugin session confirm <候选ID>
+uv run --no-sync mem-plugin session reject <候选ID>
 ```
 
-指定其他已授权空间时，在 `profile-review` 后加 `--namespace <名称>`。只有当前待审版本可以处理。确认需要至少两条来源独立且仍有效的原始证据。来源失效或画像重新发布后，旧确认不再适用。拒绝会阻止同一自动分组 ID 重新发布。MCP 工具无法自行审批 L3，审核不会改写 Markdown。
+切换到 `MEM_PLUGIN_MEMORY_ARCHITECTURE=legacy` 可继续使用旧版持久化 L0～L3、图任务及 `profile-review list`。切回 `session` 后保留旧数据，原有 L0 仍可查，缺失的会话来源保持未知。
 
 ## 使用指南
 
@@ -98,6 +95,7 @@ uv run --no-sync python scripts/init_env.py
 
 | 配置 | 说明 |
 | --- | --- |
+| `MEM_PLUGIN_MEMORY_ARCHITECTURE` | 默认 `session`。旧版可选 `legacy` |
 | `MEM_PLUGIN_MCP_URL` | Agent 访问地址，默认 `http://127.0.0.1:8000/mcp` |
 | `MEM_PLUGIN_MCP_TOKEN` | MCP Bearer Token，由初始化脚本生成 |
 | `MEM_PLUGIN_HOST`、`MEM_PLUGIN_PORT` | 服务监听地址，默认 `127.0.0.1:8000` |
@@ -113,7 +111,7 @@ uv run --no-sync python scripts/init_env.py
 | `MEM_PLUGIN_OPENAI_BASE_URL`、`MEM_PLUGIN_OPENAI_MODEL`、`MEM_PLUGIN_OPENAI_API_KEY`、`MEM_PLUGIN_OPENAI_TEMPERATURE` | 在插件自己的 `.env` 中设置记忆模型的接口地址、名称、密钥和温度 |
 | `DEEPSEEK_LLM_BASE_URL`、`DEEPSEEK_LLM_API_KEY`、`DEEPSEEK_LLM_MODEL` | DeepSeek LLM 配置 |
 | `BAILIAN_LLM_BASE_URL`、`BAILIAN_LLM_API_KEY`、`BAILIAN_LLM_MODEL` | 百炼 LLM 配置 |
-| `RETRIEVAL_GRAPH_ENABLED` | 默认关闭。按已有 L0 关系进行两跳个性化 PageRank 扩展，独立于后台自动建图开关 `GRAPH_ENABLED` |
+| `RETRIEVAL_GRAPH_ENABLED` | 仅适用于 `legacy`，默认关闭。按已有 L0 关系进行两跳个性化 PageRank 扩展，独立于后台自动建图开关 `GRAPH_ENABLED` |
 | `RETRIEVAL_LIFECYCLE_ENABLED` | 默认开启。结合重要性、置信度与时效调整当前查询的排序，不回写评分 |
 | `RETRIEVAL_RERANK_ENABLED` | 可选重排开关，使用各自后端的独立配置 |
 
@@ -150,7 +148,7 @@ uv run --no-sync mem-plugin reembed --namespace default --limit 100
 ./start.sh
 ```
 
-SQLite 首次启动自动初始化，旧库在启动时事务升级到版本 3。升级前请先停止旧版服务并备份数据库。支持 FTS5 时会为已有的有效笔记建立词法索引，无需重算向量。已建索引的库需继续使用带 FTS5 的 SQLite。数据库与诊断文件保存在 `mem-plugin/data/sqlite/`，归档按 `ARCHIVE_DIR` 保存。所有工具继续根据 MCP 凭证限制可访问的身份和命名空间。测试凭证各自对应独立命名空间。
+SQLite 首次启动自动初始化，旧库在启动时事务升级到版本 4。升级前请先停止旧版服务并备份数据库。支持 FTS5 时会为已有的有效笔记建立词法索引，无需重算向量。已建索引的库需继续使用带 FTS5 的 SQLite。数据库与诊断文件保存在 `mem-plugin/data/sqlite/`，归档按 `ARCHIVE_DIR` 保存。所有工具继续根据 MCP 凭证限制可访问的身份和命名空间。测试凭证各自对应独立命名空间。
 
 切换数据库前先停止服务，并在 `.env` 中修改 `MEM_PLUGIN_DB_BACKEND`。两种数据库各自保留自己的数据和 MCP 凭证。续跑已有评测时使用该轮原来的数据库，切换后以新的 `run_id` 启动评测。
 

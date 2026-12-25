@@ -20,7 +20,7 @@ from mem_plugin.infrastructure.search.lexical import normalize, terms
 
 _MEMORY_APPLICATION_ID = 0x4D454D31
 _TRACE_APPLICATION_ID = 0x4D454D32
-_MEMORY_SCHEMA_VERSION = 3
+_MEMORY_SCHEMA_VERSION = 4
 _TRACE_SCHEMA_VERSION = 1
 
 
@@ -177,7 +177,7 @@ def _initialize(engine, path, application_id, schema_name):
                 _apply_sql(driver, "embedding_schema.sql")
                 driver.execute("INSERT INTO memory_embeddings SELECT * FROM memory_embeddings_v1")
                 driver.execute("DROP TABLE memory_embeddings_v1")
-            elif memory and (version, identity) == (2, application_id):
+            elif memory and version in (2, 3) and identity == application_id:
                 pass  # Existing embedding schema.
             elif (
                 version
@@ -189,6 +189,8 @@ def _initialize(engine, path, application_id, schema_name):
                 _apply_sql(driver, schema_name)
                 if memory:
                     _apply_sql(driver, "embedding_schema.sql")
+            if memory and version < 4:
+                _apply_sql(driver, "session_schema.sql")
             if memory and _needs_index(driver):
                 _apply_sql(driver, "lexical_schema.sql")
             driver.execute(f"PRAGMA application_id={application_id}")

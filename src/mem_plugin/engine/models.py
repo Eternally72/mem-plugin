@@ -329,11 +329,44 @@ class EvidenceGroup:
 
 
 @dataclass(frozen=True, slots=True)
+class CardSource:
+    id: UUID
+    version: int
+    session_id: str
+    occurred_at: datetime | None
+    recorded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Connection:
+    kind: str
+    name: str
+    sources: tuple[CardSource, ...]
+    level: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    id: str
+    signal: str
+    status: str
+    sources: tuple[CardSource, ...]
+    conflict: str = ""
+    level: int = 2
+
+    @property
+    def active(self) -> bool:
+        return not self.conflict and self.status not in ("inferred", "rejected")
+
+
+@dataclass(frozen=True, slots=True)
 class RecallResult:
     hits: tuple[SearchHit, ...]
     mode: str
     degraded_reasons: tuple[str, ...] = ()
     group: EvidenceGroup | None = None
+    connections: tuple[Connection, ...] = ()
+    profiles: tuple[Profile, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,6 +378,7 @@ class RetrievalPolicy:
     rerank_max_candidates: int | None = None
     graph_enabled: bool = False
     lifecycle_ranking: bool = True
+    architecture: Literal["legacy", "session"] = "session"
 
     def __post_init__(self):
         if (
